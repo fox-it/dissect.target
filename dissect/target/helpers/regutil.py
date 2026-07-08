@@ -846,7 +846,7 @@ def parse_flex_value(value: str) -> tuple[RegistryValueType, ValueType]:
 
     vtype, _, value = value.partition(":")
     if vtype == "dword":
-        return RegistryValueType.DWORD, int.from_bytes(bytes.fromhex(value), "big", signed=True)
+        return RegistryValueType.DWORD, int.from_bytes(bytes.fromhex(value), "big", signed=False)
     if "hex" in vtype:
         value = bytes.fromhex(value.replace(",", ""))
         if vtype == "hex":
@@ -878,7 +878,7 @@ def parse_flex_value(value: str) -> tuple[RegistryValueType, ValueType]:
 
             decoded = r
         elif vtype == regf.REG_QWORD:
-            decoded = int.from_bytes(value, "big", signed=False)
+            decoded = int.from_bytes(value, "little", signed=False)
         else:
             raise NotImplementedError(f"Registry flex value type {vtype}")
         return RegistryValueType(vtype), decoded
