@@ -206,7 +206,7 @@ def unpack_timestamps(usb_reg_properties: VirtualKey) -> dict[str, int]:
         for usb_val in usbstor_values:
             if usb_val in [x.name for x in usb_reg_properties.subkeys()]:
                 version_key = usb_reg_properties.subkey(usb_val)
-                if "00000000" in version_key.subkeys():
+                if "00000000" in [x.name for x in version_key.subkeys()]:
                     data_value = version_key.subkey("00000000").value("Data").value
                 else:
                     try:
