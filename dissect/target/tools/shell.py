@@ -7,10 +7,10 @@ import fnmatch
 import functools
 import io
 import itertools
+import json
 import logging
 import os
 import platform
-import plistlib
 import pydoc
 import random
 import re
@@ -24,7 +24,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import IntEnum
 from pathlib import Path, PurePosixPath
-from pprint import pprint
 from tarfile import BLKTYPE, CHRTYPE, DIRTYPE, FIFOTYPE, LNKTYPE, REGTYPE, SYMTYPE
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, TextIO
 
@@ -58,6 +57,7 @@ except ImportError:
 
 
 from dissect.cstruct import hexdump
+from dissect.util.serialization.plist import NSKeyedArchiver
 from flow.record import RecordOutput
 
 from dissect.target.exceptions import (
@@ -1543,7 +1543,10 @@ class TargetCli(TargetCmd):
         for path in paths:
             if len(paths) > 1:
                 print(path)
-            pprint(plistlib.load(path.open("rb")), stream=stdout)
+
+            with path.open("rb") as fh:
+                archive = NSKeyedArchiver(fh)
+                print(json.dumps(archive.__dict__, indent=4, default=str), file=stdout, flush=True)
         return False
 
     @arg("path", type=TargetPathArgument)
