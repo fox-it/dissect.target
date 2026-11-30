@@ -255,6 +255,7 @@ class Filesystem:
         topdown: bool = True,
         onerror: Callable[[Exception], None] | None = None,
         followlinks: bool = False,
+        exclude: list[str] | None = None,
     ) -> Iterator[tuple[str, list[str], list[str]]]:
         """Recursively walk a directory pointed to by ``path``, returning the string representation of both files
         and directories.
@@ -264,11 +265,12 @@ class Filesystem:
             topdown: ``True`` puts the ``path`` at the top, ``False`` puts the ``path`` at the bottom.
             onerror: A method to execute when an error occurs.
             followlinks: ``True`` if we want to follow any symbolic link.
+            exclude: ``list`` of glob-style string patterns to exclude from walking.
 
         Returns:
             An iterator of directory entries as path strings.
         """
-        return self.get(path).walk(topdown, onerror, followlinks)
+        return self.get(path).walk(topdown, onerror, followlinks, exclude)
 
     def walk_ext(
         self,
@@ -276,6 +278,7 @@ class Filesystem:
         topdown: bool = True,
         onerror: Callable[[Exception], None] | None = None,
         followlinks: bool = False,
+        exclude: list[str] | None = None,
     ) -> Iterator[tuple[list[FilesystemEntry], list[DirEntry], list[DirEntry]]]:
         """Recursively walk a directory pointed to by ``path``, returning :class:`FilesystemEntry` of files
         and directories.
@@ -285,11 +288,12 @@ class Filesystem:
             topdown: ``True`` puts the ``path`` at the top, ``False`` puts the ``path`` at the bottom.
             onerror: A method to execute when an error occurs.
             followlinks: ``True`` if we want to follow any symbolic link.
+            exclude: ``list`` of glob-style string patterns to exclude from walking.
 
         Returns:
             An iterator of directory entries as FilesystemEntry's.
         """
-        return self.get(path).walk_ext(topdown, onerror, followlinks)
+        return self.get(path).walk_ext(topdown, onerror, followlinks, exclude)
 
     def recurse(self, path: str) -> Iterator[FilesystemEntry]:
         """Recursively walk a directory and yield contents as :class:`FilesystemEntry`.
@@ -615,10 +619,10 @@ class FilesystemEntry:
             yield entry.name
 
     def scandir(self) -> Iterator[DirEntry]:
-        """Iterate over the contents of a directory, yields :class:`FilesystemEntry`.
+        """Iterate over the contents of a directory, yields :class:`DirEntry`.
 
         Returns:
-            An iterator of :class:`FilesystemEntry`.
+            An iterator of :class:`DirEntry`.
         """
         raise NotImplementedError
 
@@ -643,6 +647,7 @@ class FilesystemEntry:
         topdown: bool = True,
         onerror: Callable[[Exception], None] | None = None,
         followlinks: bool = False,
+        exclude: list[str] | None = None,
     ) -> Iterator[tuple[str, list[str], list[str]]]:
         """Recursively walk a directory and yield its contents as strings split in a tuple
         of lists of files, directories and symlinks.
@@ -656,17 +661,19 @@ class FilesystemEntry:
             topdown: ``True`` puts this entry at the top of the list, ``False`` puts this entry at the bottom.
             onerror: A method to execute when an error occurs.
             followlinks: ``True`` if we want to follow any symbolic link.
+            exclude: ``list`` of glob-style string patterns to exclude from walking.
 
         Returns:
             An iterator of directory entries as path strings.
         """
-        yield from fsutil.walk(self, topdown, onerror, followlinks)
+        yield from fsutil.walk(self, topdown, onerror, followlinks, exclude)
 
     def walk_ext(
         self,
         topdown: bool = True,
         onerror: Callable[[Exception], None] | None = None,
         followlinks: bool = False,
+        exclude: list[str] | None = None,
     ) -> Iterator[tuple[list[Self], list[Self], list[Self]]]:
         """Recursively walk a directory and yield its contents as :class:`FilesystemEntry` split in a tuple of
         lists of files, directories and symlinks.
@@ -675,11 +682,12 @@ class FilesystemEntry:
             topdown: ``True`` puts this entry at the top of the list, ``False`` puts this entry at the bottom.
             onerror: A method to execute when an error occurs.
             followlinks: ``True`` if we want to follow any symbolic link
+            exclude: ``list`` of glob-style string patterns to exclude from walking.
 
         Returns:
             An iterator of tuples :class:`FilesystemEntry`.
         """
-        yield from fsutil.walk_ext(self, topdown, onerror, followlinks)
+        yield from fsutil.walk_ext(self, topdown, onerror, followlinks, exclude)
 
     def recurse(self) -> Iterator[FilesystemEntry]:
         """Recursively walk a directory and yield its contents as :class:`DirEntry`.
@@ -692,7 +700,7 @@ class FilesystemEntry:
         yield from fsutil.recurse(self)
 
     def glob(self, pattern: str) -> Iterator[str]:
-        """Iterate over this directory part of ``patern``, returning entries matching ``pattern`` as strings.
+        """Iterate over this directory part of ``pattern``, returning entries matching ``pattern`` as strings.
 
         Args:
             pattern: The pattern to match.
@@ -924,6 +932,9 @@ class DirEntry:
 
     def __repr__(self) -> str:
         return f"<DirEntry {self.name!r}>"
+
+    def __str__(self) -> str:
+        return str(self.path)
 
     def get(self) -> FilesystemEntry:
         """Retrieve the :class:`FilesystemEntry` this directory entry points to.
@@ -1675,6 +1686,9 @@ class LayerDirEntry(DirEntry):
     def get(self) -> LayerFilesystemEntry:
         return LayerFilesystemEntry(self.fs, self.path, [e.get() for e in self.entry])
 
+    def stat(self, *, follow_symlinks: bool = True) -> fsutil.stat_result:
+        return self.get().stat(follow_symlinks=follow_symlinks)
+
 
 class LayerFilesystemEntry(FilesystemEntry):
     def __init__(self, fs: Filesystem, path: str, entry: FilesystemEntry):
@@ -1719,7 +1733,7 @@ class LayerFilesystemEntry(FilesystemEntry):
             # The filename for the first entry is taken. Note that in case of
             # non case-sensitive FSes, the different entries from the
             # overlaying FSes may have different casing of the name.
-            yield DirEntry(selfentry.fs, selfentry.path, entries[0].name, entries)
+            yield LayerDirEntry(selfentry.fs, selfentry.path, entries[0].name, entries)
 
     def is_file(self, follow_symlinks: bool = True) -> bool:
         try:

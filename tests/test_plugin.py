@@ -1757,7 +1757,7 @@ def test_exported_plugin_format(descriptor: FunctionDescriptor) -> None:
 
 def test_plugin_record_field_and_name_consistency() -> None:
     """Test that ensures that record fields with the same name across different plugins translate to the
-    same normalized type, and that no two records share the same name.
+    same normalized type, that no two records share the same name, and that no record declares a field twice.
 
     Consider the following TargetRecordDescriptors for plugins X, Y, Z, A and B::
 
@@ -1776,6 +1776,9 @@ def test_plugin_record_field_and_name_consistency() -> None:
 
     In the second example, ``RecordA`` and ``RecordB`` will fail the test because they both define the name
     ``record/a``. Duplicate record names may cause collisions in export formats or downstream processing.
+
+    A record such as ``TargetRecordDescriptor("record/c", [("varint", "pid"), ("varint", "pid")])`` fails the test
+    as well, because it declares the field ``pid`` twice.
 
     Field type normalization is based on ``FIELD_TYPES_MAP``, loosely aligned with flow.record and
     ElasticSearch type mappings.
@@ -1843,6 +1846,14 @@ def test_plugin_record_field_and_name_consistency() -> None:
             else:
                 seen_record_names.add(record.name)
 
+            # Detect field names that are declared more than once. A TargetRecordDescriptor uses such a name as a single
+            # field, so check the fields as they were declared (target_fields) instead of the fields of the record.
+            declared_fields = getattr(record, "target_fields", None) or record.get_field_tuples()
+            field_names = [field_name for _, field_name in declared_fields]
+            duplicate_names = sorted({fname for fname in field_names if field_names.count(fname) > 1})
+            if duplicate_names:
+                inconsistencies.add(f"<{record.name}> declares field(s) more than once: {', '.join(duplicate_names)}")
+
             for name, field in record.fields.items():
                 # Make sure field names have the same type when translated. This check does not save multiple field
                 # name and typenames, this is a bare-minumum check only.
@@ -1874,6 +1885,36 @@ def test_plugin_record_field_and_name_consistency() -> None:
     if inconsistencies:
         pytest.fail(
             f"Found {len(inconsistencies)} inconsistencies in RecordDescriptors:\n" + "\n".join(inconsistencies)
+        )
+
+
+def test_plugin_record_field_have_source_field() -> None:
+    """Test that ensures that every plugin have the "source" or "path" field,
+    containing path of the file used to generate the record..
+
+    As there is some backlogs, this test fail if the number of invalid plugin change.
+    First step is to ensure presence of source or path, second step will be to normalize source and path.
+    See https://github.com/fox-it/dissect.target/issues/1892
+    """
+    record_without_source: set[str] = set()
+
+    for descriptor in find_functions("*", Target(), compatibility=False, show_hidden=True)[0]:
+        # Test if plugin function record fields make sense and do not conflict with other records.
+        if descriptor.output != "record" or not hasattr(descriptor, "record"):
+            continue
+
+        # Functions can yield a single record or a list of records.
+        records = descriptor.record if isinstance(descriptor.record, list) else [descriptor.record]
+
+        for record in records:
+            fields = [name for name, field in record.fields.items()]
+            if "source" not in fields and "path" not in fields:
+                record_without_source.add(record.name)
+
+    if len(record_without_source) != 81:
+        pytest.fail(
+            f"Found {len(record_without_source)} inconsistencies in "
+            f"RecordDescriptors:\n" + "\n".join(record_without_source)
         )
 
 
