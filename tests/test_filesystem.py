@@ -25,6 +25,7 @@ from dissect.target.filesystem import (
     LayerFilesystem,
     MappedFile,
     NotASymlinkError,
+    RootDirEntry,
     RootFilesystem,
     RootFilesystemEntry,
     VirtualDirectory,
@@ -186,6 +187,24 @@ def test_layer_scandir_direntry_stat() -> None:
         # Symlink target only exists in the second layer
         assert entries["link"].is_dir()
         assert entries["link"].stat(follow_symlinks=False) == expected_link_lstat
+
+
+def test_root_scandir_direntry_stat() -> None:
+    """Test that root ``scandir`` yields entries whose ``stat`` does not re-resolve from the root."""
+    vfs = VirtualFilesystem()
+    vfs.map_file_fh("/dir/file", BytesIO(b"data"))
+
+    rootfs = RootFilesystem(Mock())
+    rootfs.mount("/", vfs)
+
+    entries = list(rootfs.scandir("/dir"))
+    assert all(isinstance(entry, RootDirEntry) for entry in entries)
+
+    expected_stat = rootfs.stat("/dir/file")
+
+    with patch.object(rootfs, "stat", side_effect=AssertionError("re-resolved from root")):
+        assert entries[0].stat() == expected_stat
+        assert entries[0].is_file()
 
 
 def test_symlink_files_across_layers() -> None:
