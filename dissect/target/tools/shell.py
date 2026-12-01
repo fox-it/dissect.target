@@ -1546,7 +1546,7 @@ class TargetCli(TargetCmd):
 
             with path.open("rb") as fh:
                 archive = NSKeyedArchiver(fh)
-                print(json.dumps(archive.__dict__, indent=4, default=str), file=stdout, flush=True)
+                print(json.dumps(archive.top, indent=4, default=str), file=stdout, flush=True)
         return False
 
     @arg("path", type=TargetPathArgument)
