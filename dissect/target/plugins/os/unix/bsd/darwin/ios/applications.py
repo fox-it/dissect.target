@@ -4,7 +4,7 @@ import plistlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dissect.util.plist import NSKeyedArchiver
+from dissect.util.serialization.plist import NSKeyedArchiver
 
 from dissect.target.exceptions import UnsupportedPluginError
 from dissect.target.helpers.record import (

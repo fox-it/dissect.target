@@ -7,6 +7,7 @@ import fnmatch
 import functools
 import io
 import itertools
+import json
 import logging
 import os
 import platform
@@ -56,6 +57,7 @@ except ImportError:
 
 
 from dissect.cstruct import hexdump
+from dissect.util.serialization.plist import NSKeyedArchiver
 from flow.record import RecordOutput
 
 from dissect.target.exceptions import (
@@ -1532,6 +1534,19 @@ class TargetCli(TargetCmd):
                 else:
                     print(hexdump(fh.read(args.length), output="string", pretty=True), file=stdout)
 
+        return False
+
+    @arg("path", type=TargetPathArgument)
+    def cmd_plcat(self, args: argparse.Namespace, stdout: TextIO) -> bool:
+        """Print the contents of an Apple plist file."""
+        paths = list(self.resolve_glob_path(args.path))
+        for path in paths:
+            if len(paths) > 1:
+                print(path)
+
+            with path.open("rb") as fh:
+                archive = NSKeyedArchiver(fh)
+                print(json.dumps(archive.top, indent=4, default=str), file=stdout, flush=True)
         return False
 
     @arg("path", type=TargetPathArgument)
