@@ -3,10 +3,12 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
+from dissect.btrfs import btrfs
 from dissect.btrfs.btrfs import INode
 from dissect.btrfs.c_btrfs import c_btrfs
 
-from dissect.target.filesystems.btrfs import BtrfsFilesystemEntry
+from dissect.target.exceptions import FileNotFoundError
+from dissect.target.filesystems.btrfs import BtrfsFilesystemEntry, BtrfsSubvolumeFilesystem
 
 
 @pytest.mark.parametrize(
@@ -81,3 +83,46 @@ def test_stat_directory() -> None:
     stat_info = fs_entry.lstat()
 
     assert stat_info.st_blocks == 0
+
+
+class _FakeSubvolume:
+    """A subvolume of nested directories, which resolves paths relative to the given node."""
+
+    def __init__(self, tree: dict):
+        self.root = tree
+
+    def get(self, path: str, node: dict | None = None) -> dict:
+        node = self.root if node is None else node
+        for part in path.split("/"):
+            if not part:
+                continue
+            if part not in node:
+                raise btrfs.FileNotFoundError(part)
+            node = node[part]
+        return node
+
+
+def test_entry_get_nested_path() -> None:
+    """Resolving a nested path from an entry looks it up relative to that entry."""
+    tree = {"usr": {"bin": {"ls": {}}}}
+    fs = Mock(sep="/", subvolume=_FakeSubvolume(tree))
+    fs._get_node = lambda path, node=None: BtrfsSubvolumeFilesystem._get_node(fs, path, node)
+
+    root = BtrfsFilesystemEntry(fs, "/", tree)
+
+    usr = root.get("usr")
+    assert usr.path == "/usr"
+    assert usr.entry is tree["usr"]
+
+    # A lookup from a child entry resolves a single level
+    bin_entry = usr.get("bin")
+    assert bin_entry.path == "/usr/bin"
+    assert bin_entry.entry is tree["usr"]["bin"]
+
+    # A lookup of multiple levels at once resolves as well
+    ls_entry = root.get("usr/bin/ls")
+    assert ls_entry.path == "/usr/bin/ls"
+    assert ls_entry.entry is tree["usr"]["bin"]["ls"]
+
+    with pytest.raises(FileNotFoundError):
+        usr.get("lib")

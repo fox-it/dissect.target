@@ -107,8 +107,8 @@ class BtrfsFilesystemEntry(FilesystemEntry):
     entry: btrfs.INode
 
     def get(self, path: str) -> FilesystemEntry:
-        path = fsutil.join(self.path, path, sep=self.fs.sep)
-        return BtrfsFilesystemEntry(self.fs, path, self.fs._get_node(path, self.entry))
+        full_path = fsutil.join(self.path, path, sep=self.fs.sep)
+        return BtrfsFilesystemEntry(self.fs, full_path, self.fs._get_node(path, self.entry))
 
     def open(self) -> BinaryIO:
         if self.is_dir():
