@@ -7,12 +7,11 @@ try:
 except ImportError:
     raise ImportError("Missing ruamel.yaml dependency")
 
-from dissect.volume.raid.raid import PhysicalDisk, VirtualDisk
 from dissect.volume.raid.stream import Level
 
 from dissect.target import container
-from dissect.target.containers.raw import RawContainer
 from dissect.target.exceptions import LoaderError
+from dissect.target.helpers.disks import open_raid0
 from dissect.target.loader import Loader
 
 if TYPE_CHECKING:
@@ -73,21 +72,4 @@ class TargetLoader(Loader):
             raise LoaderError("RAID0 needs at least 2 disks")
 
         disks = [self._open_disk(disk) for disk in raid["disks"]]
-        data_offset = raid.get("data_offset", 0)
-
-        # Hardware controllers use the same number of whole stripes on every disk
-        size = (min(disk.size for disk in disks) - data_offset) // stripe_size * stripe_size
-        if size <= 0:
-            raise LoaderError("RAID0 disks are smaller than one stripe")
-
-        virtual_disk = VirtualDisk(
-            name="",
-            uuid="",
-            size=size * len(disks),
-            level=level,
-            layout=0,
-            stripe_size=stripe_size,
-            num_disks=len(disks),
-            disk_map={i: (0, PhysicalDisk(disk, data_offset, size)) for i, disk in enumerate(disks)},
-        )
-        return RawContainer(virtual_disk.open())
+        return open_raid0(disks, stripe_size, raid.get("data_offset", 0))
