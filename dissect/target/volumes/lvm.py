@@ -86,7 +86,8 @@ class LvmVolumeSystem(LogicalVolumeSystem):
             # Emulate that here for the volume name
             name = f"{lv.vg.name.replace('-', '--')}-{lv_name.replace('-', '--')}"
 
-            if lv.type not in OPEN_TYPES:
+            # There is a type for every RAID level and layout, such as raid1 and raid5_ls
+            if lv.type not in OPEN_TYPES and not (lv.type or "").startswith("raid"):
                 if lv.type not in KNOWN_SKIP_TYPES:
                     log.warning("Skipping LVM logical volume %s: unsupported type %s", name, lv.type)
                 continue

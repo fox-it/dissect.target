@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import gzip
+import io
 import logging
-from typing import TYPE_CHECKING, BinaryIO
+from typing import BinaryIO
+from unittest.mock import Mock, patch
+
+import pytest
 
 from dissect.target.containers.raw import RawContainer
 from dissect.target.target import Target
+from dissect.target.volumes.lvm import LvmVolumeSystem
 from tests._utils import absolute_path
-
-if TYPE_CHECKING:
-    import pytest
-
 
 # The LVM2 images in _data/volumes/lvm are written by the LVM2 on-disk format with fixed UUIDs and checked with
 # pvck and the lvm tools on loop devices. Every 512-byte sector of an LV starts with "<lv:offset>".
@@ -58,3 +59,20 @@ def test_lvm_unsupported_type(caplog: pytest.LogCaptureFixture) -> None:
     assert "testvg_snap-origin" in _lvm_volumes(t)
     assert "testvg_snap-snapshot0" not in _lvm_volumes(t)
     assert "Skipping LVM logical volume testvg_snap-snapshot0: unsupported type snapshot" in caplog.text
+
+
+@pytest.mark.parametrize("lv_type", ["raid0", "raid1", "raid5_ls", "raid6_zr", "raid10"])
+def test_lvm_raid_type(lv_type: str) -> None:
+    """Test that RAID logical volumes are presented."""
+    fh = io.BytesIO(b"raid")
+    fh.size = 4
+    lv = Mock(type=lv_type, vg=Mock())
+    lv.vg.name = "test-vg"
+    lv.open.return_value = fh
+
+    with patch("dissect.target.volumes.lvm.lvm.LVM2") as lvm2:
+        lvm2.return_value.volume_group.logical_volumes = {"data": lv}
+        volumes = LvmVolumeSystem([io.BytesIO()]).volumes
+
+    assert [(volume.name, volume.size) for volume in volumes] == [("test--vg-data", 4)]
+    assert volumes[0].read(4) == b"raid"
