@@ -14,6 +14,7 @@ from dissect.target.plugin import export
 from dissect.target.plugins.apps.webserver.webserver import (
     WebserverAccessLogRecord,
     WebserverPlugin,
+    build_log_record,
 )
 
 if TYPE_CHECKING:
@@ -127,7 +128,10 @@ class CaddyPlugin(WebserverPlugin):
                             self.target.log.warning("Could not decode Caddy JSON log line: %s (%s)", line, path)
                             continue
 
-                        yield WebserverAccessLogRecord(
+                        record = build_log_record(
+                            WebserverAccessLogRecord,
+                            self.target,
+                            path,
                             ts=from_unix(log["ts"]),
                             remote_ip=log["request"]["remote_ip"],
                             method=log["request"]["method"],
@@ -135,9 +139,9 @@ class CaddyPlugin(WebserverPlugin):
                             protocol=log["request"]["proto"],
                             status_code=log["status"],
                             bytes_sent=log["size"],
-                            source=path,
-                            _target=self.target,
                         )
+                        if record is not None:
+                            yield record
 
                     # Try to parse a CLF log line
                     else:
@@ -149,7 +153,10 @@ class CaddyPlugin(WebserverPlugin):
                             continue
 
                         log = match.groupdict()
-                        yield WebserverAccessLogRecord(
+                        record = build_log_record(
+                            WebserverAccessLogRecord,
+                            self.target,
+                            path,
                             ts=datetime.strptime(log["ts"], "%d/%b/%Y:%H:%M:%S %z"),
                             webserver="caddy",
                             remote_ip=log["remote_ip"],
@@ -158,9 +165,9 @@ class CaddyPlugin(WebserverPlugin):
                             protocol=log["protocol"],
                             status_code=log["status_code"],
                             bytes_sent=log["bytes_sent"].strip("-") or 0,
-                            source=path,
-                            _target=self.target,
                         )
+                        if record is not None:
+                            yield record
             except FileNotFoundError:
                 self.target.log.warning("Caddy log file configured but could not be found (dead symlink?): %s", path)
             except Exception as e:

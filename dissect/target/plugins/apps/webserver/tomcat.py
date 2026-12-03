@@ -16,6 +16,7 @@ from dissect.target.plugins.apps.webserver.webserver import (
     WebserverCertificateRecord,
     WebserverHostRecord,
     WebserverPlugin,
+    build_log_record,
 )
 
 if TYPE_CHECKING:
@@ -343,14 +344,17 @@ class TomcatPlugin(WebserverPlugin):
                 for key, value in log.items():
                     log[key] = None if value == "-" else value
 
-                yield WebserverAccessLogRecord(
+                record = build_log_record(
+                    WebserverAccessLogRecord,
+                    self.target,
+                    log_file,
                     ts=ts,
                     webserver=self.__namespace__,
                     bytes_sent=bytes_sent,
                     **log,
-                    source=log_file,
-                    _target=self.target,
                 )
+                if record is not None:
+                    yield record
 
     @staticmethod
     def infer_access_log_format(line: str) -> LogFormat | None:
