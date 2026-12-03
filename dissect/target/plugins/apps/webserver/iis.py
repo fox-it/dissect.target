@@ -15,6 +15,7 @@ from dissect.target.plugin import export
 from dissect.target.plugins.apps.webserver.webserver import (
     WebserverAccessLogRecord,
     WebserverPlugin,
+    build_log_record,
 )
 
 if TYPE_CHECKING:
@@ -170,7 +171,10 @@ class IISLogsPlugin(WebserverPlugin):
         See function ``iis.logs`` for more information and more verbose IIS records.
         """
         for iis_record in self.logs():
-            yield WebserverAccessLogRecord(
+            record = build_log_record(
+                WebserverAccessLogRecord,
+                self.target,
+                iis_record.source,
                 ts=iis_record.ts,
                 webserver="iis",
                 remote_user=iis_record.username,
@@ -183,9 +187,9 @@ class IISLogsPlugin(WebserverPlugin):
                 bytes_sent=iis_record.response_size_bytes,
                 referer=getattr(iis_record, "cs_referer", None),
                 useragent=getattr(iis_record, "cs_user_agent", None),
-                source=iis_record.source,
-                _target=self.target,
             )
+            if record is not None:
+                yield record
 
 
 def parse_autodetect_format_log(target: Target, path: Path) -> Iterator[BasicRecordDescriptor]:
