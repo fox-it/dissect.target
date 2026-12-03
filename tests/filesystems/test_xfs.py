@@ -69,3 +69,16 @@ def test_xfs_stat(xfs_fs: XfsFilesystem, xfs_fs_entry: XfsFilesystemEntry) -> No
     assert stat.st_birthtime_ns == entry.crtime_ns
     assert stat.st_blksize == 4096
     assert stat.st_blocks == 10 * 4096 // 512
+
+
+def test_xfs_stat_without_birthtime(xfs_fs_entry: XfsFilesystemEntry) -> None:
+    # Inodes before version 3 (XFS v4 filesystems) have no creation time, dissect.xfs returns None for it
+    xfs_fs_entry.entry.crtime = None
+    xfs_fs_entry.entry.crtime_ns = None
+
+    stat = xfs_fs_entry.stat()
+
+    assert stat.st_birthtime is None
+    assert stat.st_birthtime_ns is None
+    assert stat.st_mtime == xfs_fs_entry.entry.mtime.timestamp()
+    assert stat.st_mtime_ns == xfs_fs_entry.entry.mtime_ns
