@@ -84,6 +84,12 @@ class LvmVolumeSystem(LogicalVolumeSystem):
         num = 1
 
         for lv_name, lv in self.lvm.volume_group.logical_volumes.items():
+            if not lv.is_visible:
+                # Hidden LVs are internal parts of other LVs, such as thin pool data and metadata, snapshot
+                # exception stores and mirror or RAID images
+                log.debug("Skipping hidden LVM logical volume: %s (%s)", lv_name, lv.type)
+                continue
+
             if lv.type not in OPEN_TYPES:
                 if lv.type not in KNOWN_SKIP_TYPES:
                     log.debug("Skipping unsupported LVM logical volume type: %s (%s)", lv.type, lv)
