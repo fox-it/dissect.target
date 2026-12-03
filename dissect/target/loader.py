@@ -274,6 +274,7 @@ register("itunes", "ITunesLoader")
 register("ab", "AndroidBackupLoader")
 register("cellebrite", "CellebriteLoader")
 register("target", "TargetLoader")
+register("machine", "MachineLoader")  # Only used by scheme
 # Disabling ResLoader because of DIS-536
 # register("res", "ResLoader")
 register("overlay2", "Overlay2Loader")
