@@ -320,21 +320,40 @@ def walk_ext(
     files: list[filesystem.FilesystemEntry] = []
 
     try:
-        for entry in path_entry.scandir():
-            # Ignore excluded entries
-            if is_excluded and is_excluded(entry.path):
-                continue
-
-            # Handle non-excluded entries
-            if entry.is_dir():
-                dirs.append(entry.get())
-            else:
-                files.append(entry.get())
+        entries = iter(path_entry.scandir())
     except Exception as e:
         if onerror is not None:
             e.entry = path_entry
             onerror(e)
         return
+
+    while True:
+        try:
+            entry = next(entries)
+        except StopIteration:
+            break
+        except Exception as e:
+            # The listing itself failed part way: the directory cannot be walked
+            if onerror is not None:
+                e.entry = path_entry
+                onerror(e)
+            return
+
+        # Ignore excluded entries
+        if is_excluded and is_excluded(entry.path):
+            continue
+
+        # An entry that cannot be classified or opened is reported and skipped,
+        # so one bad entry does not take the rest of its directory with it
+        try:
+            if entry.is_dir():
+                dirs.append(entry.get())
+            else:
+                files.append(entry.get())
+        except Exception as e:
+            if onerror is not None:
+                e.entry = path_entry
+                onerror(e)
 
     if topdown:
         yield [path_entry], dirs, files

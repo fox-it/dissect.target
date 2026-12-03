@@ -1406,3 +1406,20 @@ def test_filesystem_clobber_behavior(tmp_path: Path) -> None:
 
     fs.map_file_fh("folder/file", BytesIO(b"duplicate file"), clobber=True)
     assert fs.path("folder/file").read_text() == "duplicate file"
+
+
+def test_direntry_symlink_through_a_file_is_neither_dir_nor_file() -> None:
+    """A symlink whose target runs through a regular file is not a directory or a file.
+
+    Resolving it raises ``NotADirectoryError``; like ``os.DirEntry``, ``is_dir`` and
+    ``is_file`` answer ``False`` instead of raising.
+    """
+    vfs = VirtualFilesystem()
+    vfs.map_file_fh("d/file.txt", BytesIO(b"x"))
+    vfs.symlink("/d/file.txt/inner", "d/badlink")
+
+    (entry,) = [e for e in vfs.get("d").scandir() if e.name == "badlink"]
+    assert entry.is_symlink()
+    assert entry.is_dir() is False
+    assert entry.is_file() is False
+    assert entry.is_dir(follow_symlinks=False) is False
