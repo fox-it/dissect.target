@@ -23,10 +23,8 @@ OPEN_TYPES = (
     "thin",
 )
 
-KNOWN_SKIP_TYPES = (
-    "snapshot",
-    "thin-pool",
-)
+# A thin pool is not a volume by itself, its data is presented through its thin volumes
+KNOWN_SKIP_TYPES = ("thin-pool",)
 
 
 class LvmVolumeSystem(LogicalVolumeSystem):
@@ -84,16 +82,23 @@ class LvmVolumeSystem(LogicalVolumeSystem):
         num = 1
 
         for lv_name, lv in self.lvm.volume_group.logical_volumes.items():
-            if lv.type not in OPEN_TYPES:
-                if lv.type not in KNOWN_SKIP_TYPES:
-                    log.debug("Skipping unsupported LVM logical volume type: %s (%s)", lv.type, lv)
-                continue
-
             # When composing a vg-lv name, LVM2 replaces hyphens with double hyphens in the vg and lv names
             # Emulate that here for the volume name
             name = f"{lv.vg.name.replace('-', '--')}-{lv_name.replace('-', '--')}"
 
-            fh = lv.open()
+            # There is a type for every RAID level and layout, such as raid1 and raid5_ls
+            if lv.type not in OPEN_TYPES and not (lv.type or "").startswith("raid"):
+                if lv.type not in KNOWN_SKIP_TYPES:
+                    log.warning("Skipping LVM logical volume %s: unsupported type %s", name, lv.type)
+                continue
+
+            try:
+                fh = lv.open()
+            except Exception as e:
+                log.warning("Unable to open LVM logical volume %s: %s", name, e)
+                log.debug("", exc_info=e)
+                continue
+
             yield Volume(fh, num, None, fh.size, None, name, raw=lv, disk=self.disk, vs=self)
 
             num += 1
