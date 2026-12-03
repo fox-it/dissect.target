@@ -197,6 +197,8 @@ def main() -> int:
     base = argparse.ArgumentParser(add_help=False)
     base.add_argument("target", type=Path, help="Target to load", metavar="TARGET")
     configure_generic_arguments(base)
+    # ``--index`` is only added by the commands, so it is missing when no command is given
+    base.set_defaults(index=None)
 
     parser_disk = scope.add_parser("disk", help="inspect disks", parents=[base])
     _add_cmds(parser_disk, "disk")
