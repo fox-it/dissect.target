@@ -32,6 +32,7 @@ from dissect.target.helpers import fsutil
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from dissect.target import filesystem
     from dissect.target.filesystem import DirEntry
     from dissect.target.target import Target
 
@@ -2217,3 +2218,36 @@ def test_iter_dir_entries_symlink_loop(tmp_path: Path) -> None:
 
     paths = sorted(entry.path for entry in fsutil.iter_dir_entries(fs.get("/")))
     assert paths == ["/a", "/a/b", "/a/b/file.txt", "/a/b/up", "/a/side", "/other", "/other/x.txt"]
+
+
+def test_walk_ext_keeps_siblings_of_an_unresolvable_symlink() -> None:
+    """One entry that cannot be classified must not drop the rest of its directory."""
+    vfs = VirtualFilesystem()
+    vfs.map_file_fh("d/file.txt", io.BytesIO(b"x"))
+    vfs.map_file_fh("d/sub/deep.txt", io.BytesIO(b"y"))
+    vfs.symlink("/d/file.txt/inner", "d/badlink")
+
+    files = sorted(f.path for _, _, entries in vfs.walk_ext("/") for f in entries)
+    assert files == ["d/badlink", "d/file.txt", "d/sub/deep.txt"]
+
+
+def test_walk_ext_reports_a_failing_entry_and_continues() -> None:
+    vfs = VirtualFilesystem()
+    vfs.map_file_fh("d/a.txt", io.BytesIO(b""))
+    vfs.map_file_fh("d/b.txt", io.BytesIO(b""))
+    errors = []
+
+    entry_cls = type(next(iter(vfs.get("d").scandir())))
+    real_get = entry_cls.get
+
+    def get(self: filesystem.DirEntry) -> filesystem.FilesystemEntry:
+        if self.name == "a.txt":
+            raise OSError("unreadable")
+        return real_get(self)
+
+    with patch.object(entry_cls, "get", get):
+        files = [f.path for _, _, entries in vfs.walk_ext("/", onerror=errors.append) for f in entries]
+
+    assert files == ["d/b.txt"]
+    assert len(errors) == 1
+    assert errors[0].entry.path == "d"
