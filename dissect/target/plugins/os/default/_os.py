@@ -39,6 +39,10 @@ class DefaultOSPlugin(OSPlugin):
         pass
 
     @export(property=True)
+    def domain(self) -> str | None:
+        pass
+
+    @export(property=True)
     def ips(self) -> list[str]:
         return []
 
