@@ -174,6 +174,9 @@ c_prefetch = cstruct().load(prefetch_def)
 prefetch_version_structs = {
     17: (c_prefetch.FILE_INFORMATION_17, c_prefetch.FILE_METRICS_ARRAY_ENTRY_17),
     23: (c_prefetch.FILE_INFORMATION_23, c_prefetch.FILE_METRICS_ARRAY_ENTRY_23),
+    # Windows 8, 8.1 and Server 2012 use version 26. The file information block
+    # is the same one versions 30 and 31 use, and metrics stay 32 bytes.
+    26: (c_prefetch.FILE_INFORMATION_26, c_prefetch.FILE_METRICS_ARRAY_ENTRY_23),
     30: (c_prefetch.FILE_INFORMATION_26, c_prefetch.FILE_METRICS_ARRAY_ENTRY_23),
     31: (c_prefetch.FILE_INFORMATION_26, c_prefetch.FILE_METRICS_ARRAY_ENTRY_23),
 }

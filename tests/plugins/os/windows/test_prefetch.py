@@ -48,6 +48,7 @@ def target_win_prefetch(target_win: Target, fs_win: VirtualFilesystem) -> Target
     [
         (17, ("FILE_INFORMATION_17", "FILE_METRICS_ARRAY_ENTRY_17")),
         (23, ("FILE_INFORMATION_23", "FILE_METRICS_ARRAY_ENTRY_23")),
+        (26, ("FILE_INFORMATION_26", "FILE_METRICS_ARRAY_ENTRY_23")),
         (30, ("FILE_INFORMATION_26", "FILE_METRICS_ARRAY_ENTRY_23")),
         (31, ("FILE_INFORMATION_26", "FILE_METRICS_ARRAY_ENTRY_23")),
     ],
@@ -143,6 +144,87 @@ def test_prefetch_compact(target_win_prefetch: Target) -> None:
     ]
     assert mpcrun.ts == dt("2024-04-29 08:11:44.851896+00:00")
     assert len(mpcrun.linkedfiles) == 41
+
+
+# Windows 8 CALC.EXE prefetch (version 26) from Eric Zimmerman's Prefetch test
+# files (MIT). Filenames are the order both the metrics array and the filename
+# strings section produce; index 3 matches his TestVersion26 expectations.
+WIN8_CALC_FILENAMES = (
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\NTDLL.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\CALC.EXE",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\KERNEL32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\KERNELBASE.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\LOCALE.NLS",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\SHELL32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\SHLWAPI.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\$MFT",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\GDIPLUS.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\ADVAPI32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\OLEAUT32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\UXTHEME.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\OLE32.DLL",
+    (
+        r"\DEVICE\HARDDISKVOLUME2\WINDOWS\WINSXS\AMD64_MICROSOFT.WINDOWS.COMMON-CONTROLS_"
+        r"6595B64144CCF1DF_6.0.9200.16384_NONE_418C2A697189C07F\COMCTL32.DLL"
+    ),
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\USER32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\RPCRT4.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\WINMM.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\GDI32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\MSVCRT.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\COMBASE.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\SECHOST.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\WINMMBASE.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\IMM32.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\MSCTF.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\EN-US\CALC.EXE.MUI",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\WINDOWSSHELL.MANIFEST",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\WINDOWSCODECS.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\DWMAPI.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\FONTS\STATICCACHE.DAT",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\GLOBALIZATION\SORTING\SORTDEFAULT.NLS",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\RPCSS.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\CRYPTBASE.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\BCRYPTPRIMITIVES.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\CLBCATQ.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\OLEACC.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\OLEACCRC.DLL",
+    r"\DEVICE\HARDDISKVOLUME2\WINDOWS\SYSTEM32\SHCORE.DLL",
+)
+
+
+@pytest.fixture
+def target_win_prefetch_v26(target_win: Target, fs_win: VirtualFilesystem) -> Target:
+    fs_win.map_file(
+        "Windows\\prefetch\\CALC.EXE-77FDF17F.pf",
+        absolute_path("_data/plugins/os/windows/prefetch/CALC.EXE-77FDF17F.pf"),
+    )
+
+    target_win.add_plugin(prefetch.PrefetchPlugin)
+    return target_win
+
+
+def test_prefetch_version_26(target_win_prefetch_v26: Target) -> None:
+    path = absolute_path("_data/plugins/os/windows/prefetch/CALC.EXE-77FDF17F.pf")
+    with path.open("rb") as fh:
+        parsed = prefetch.Prefetch(fh)
+
+    assert parsed.version == 26
+    assert parsed.header.name.decode("utf-16-le").split("\x00", 1)[0] == "CALC.EXE"
+    assert parsed.fn.run_count == 2
+    assert parsed.latest_timestamp == dt("2016-01-16 21:10:26.058341+00:00")
+    assert parsed.previous_timestamps == [dt("2016-01-16 21:09:41.660931+00:00")]
+    assert tuple(parsed.metrics) == WIN8_CALC_FILENAMES
+
+    records = list(target_win_prefetch_v26.prefetch(compact=True))
+
+    assert len(records) == 1
+    calc = records[0]
+    assert str(calc.filename) == "CALC.EXE"
+    assert calc.runcount == 2
+    assert calc.ts == dt("2016-01-16 21:10:26.058341+00:00")
+    assert calc.previousruns == [dt("2016-01-16 21:09:41.660931+00:00")]
+    assert tuple(str(name) for name in calc.linkedfiles) == WIN8_CALC_FILENAMES
 
 
 def test_prefetch(target_win_prefetch: Target) -> None:
