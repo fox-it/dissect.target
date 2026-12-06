@@ -123,6 +123,7 @@ def test_iis_access_iis_format(target_win_tzinfo: Target, fs_win: VirtualFilesys
     assert record.protocol is None
     assert record.status_code == 304
     assert record.bytes_sent == 143
+    assert record.response_time_ms == 613
     assert record.referer is None
     assert record.useragent is None
     assert record.source == "sysvol/Users/John/iis-logs/W3SVC1/u_in211001.log"
@@ -249,3 +250,20 @@ def test_iis_direct_mode() -> None:
     records = list(target.iis.logs())
 
     assert len(records) == 10
+
+
+def test_iis_access_response_times(target_win: Target, fs_win: VirtualFilesystem) -> None:
+    fs_win.map_file_fh(
+        "inetpub/logs/LogFiles/W3SVC1/response-times.log",
+        BytesIO(
+            b"#Fields: date time cs-method cs-uri-stem time-taken\n"
+            b"2021-10-01 17:12:00 GET /first 125\n"
+            b"2021-10-01 17:12:01 GET /missing -\n"
+            b"2021-10-01 17:12:02 GET /unknown unknown\n"
+            b"2021-10-01 17:12:03 GET /negative -1\n"
+            b"2021-10-01 17:12:04 GET /zero 0\n"
+        ),
+    )
+    target_win.add_plugin(iis.IISLogsPlugin)
+
+    assert [record.response_time_ms for record in target_win.iis.access()] == [125, None, None, None, 0]
