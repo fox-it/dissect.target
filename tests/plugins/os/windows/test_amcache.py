@@ -213,6 +213,92 @@ def mock_read_key_subkeys_bad_link_date(self: AmcachePlugin, key: str) -> Iterat
     yield mock_entry
 
 
+def _registry_values(values: dict[str, object]) -> list[Mock]:
+    mocks = []
+    for name, value in values.items():
+        mock_value = Mock()
+        mock_value.name = name
+        mock_value.value = value
+        mocks.append(mock_value)
+    return mocks
+
+
+def mock_read_program_subkeys(self: AmcachePlugin, key: str) -> Iterator[Mock]:
+    """Programs entries for the InstallDate / MSI package code regression.
+
+    ``amcache-old.hve`` has a ``Root\\Programs`` key with no subkeys, so the entry
+    values from issue #2014 are supplied here while the hive fixture still loads.
+    """
+    assert key == r"Root\Programs"
+
+    dated = Mock()
+    dated.timestamp = datetime.datetime(2020, 9, 18, 22, 37, 30, 596000, tzinfo=datetime.timezone.utc)
+    dated.values = Mock(
+        return_value=_registry_values(
+            {
+                "a": 1600468650,
+                "0": "Example",
+                "1": "1.2.3",
+                "2": "Example Publisher",
+                "3": "1033",
+                "6": "AddRemoveProgram",
+                "7": r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Example",
+                "d": [r"C:\Program Files\Example\example.exe"],
+                "f": "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
+                "10": "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
+                "11": "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}",
+                "12": "{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}",
+                "Files": [r"C:\Program Files\Example\other.exe"],
+            }
+        )
+    )
+
+    undated = Mock()
+    undated.timestamp = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    undated.values = Mock(return_value=_registry_values({"0": "Undated"}))
+
+    yield dated
+    yield undated
+
+
+@patch.object(AmcachePlugin, "read_key_subkeys", mock_read_program_subkeys)
+def test_amcache_programs_install_date_unix_and_msi_package_code(target_win: Target, fs_win: VirtualFilesystem) -> None:
+    """Value ``a`` is a Unix timestamp, and values ``11``/``12`` fill the MSI package code fields."""
+    amcache_file = absolute_path("_data/plugins/os/windows/amcache/amcache-old.hve")
+    fs_win.map_file("windows/appcompat/programs/amcache.hve", amcache_file)
+    target_win.add_plugin(AmcachePlugin)
+
+    records = list(target_win.amcache.programs())
+
+    assert len(records) == 4
+
+    install_date = datetime.datetime(2020, 9, 18, 22, 37, 30, tzinfo=datetime.timezone.utc)
+    mtime_regf = datetime.datetime(2020, 9, 18, 22, 37, 30, 596000, tzinfo=datetime.timezone.utc)
+    for record in records[:3]:
+        assert record.install_date == install_date
+        assert record.mtime_regf == mtime_regf
+        assert record.name == "Example"
+        assert record.version == "1.2.3"
+        assert record.publisher == "Example Publisher"
+        assert record.language_code == "1033"
+        assert record.entry_type == "AddRemoveProgram"
+        assert record.uninstall_key == r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Example"
+        assert record.product_code == "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}"
+        assert record.package_code == "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}"
+        assert record.msi_package_code == "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}"
+        assert record.msi_package_code2 == "{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}"
+
+    assert records[0].path is None
+    assert records[1].path == r"C:\Program Files\Example\example.exe"
+    assert records[2].path == r"C:\Program Files\Example\other.exe"
+
+    assert records[3].name == "Undated"
+    assert records[3].install_date is None
+    assert records[3].msi_package_code is None
+    assert records[3].msi_package_code2 is None
+    assert records[3].path is None
+
+
 @patch.object(AmcachePlugin, "read_key_subkeys", mock_read_key_subkeys_bad_link_date)
 def test_parse_inventory_application_file_bad_link_date(target_win: Target) -> None:
     with patch("dissect.target.plugins.os.windows.amcache.ApplicationFileAppcompatRecord") as mock_record:
