@@ -40,6 +40,11 @@ RE_PEER_LOGIN = re.compile(r"^Logged in from (?P<endpoint>\S+) on relay (?P<rela
 RE_FILE_TRANSFER_DETAILS = re.compile(
     r"^'(?P<filename>.*)'\s+\((?P<transferred_size>~[^()]+) out of (?P<total_size>[^()]+)\)"
 )
+RE_TRACE_HEADER = re.compile(
+    r"^\s*(?:\S+\s+\d{4}-\d{2}-\d{2}(?:\s|$)|"
+    r"(?:trace|debug|info|warning|error|fatal)\s+\S+\s+\S+\s+\S+\s+"
+    r"\d+\s+\d+\s+(?:\d+\s+)?\S+ - )"
+)
 
 
 class AnydeskPlugin(RemoteAccessPlugin):
@@ -252,7 +257,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
             - https://www.synacktiv.com/en/publications/legitimate-rats-a-comprehensive-forensic-analysis-of-the-usual-suspects
         """
         for path, user in self.trace_files:
-            for line in path.open("rt", errors="backslashreplace"):
+            for line in read_trace_lines(path):
                 if not (line := line.strip()) or "* * * * * * * * * * * * * *" in line:
                     continue
 
@@ -403,6 +408,39 @@ class AnydeskPlugin(RemoteAccessPlugin):
                 except ValueError as e:
                     self.target.log.warning("Could not parse log line in file %s: '%s'", path, line)
                     self.target.log.debug("", exc_info=e)
+
+
+def read_trace_lines(path: TargetPath) -> Iterator[str]:
+    """Keep the observed multiline disconnect dialog in one trace record."""
+    pending = []
+    with path.open("rt", errors="backslashreplace") as fh:
+        for line in fh:
+            line = line.rstrip("\r\n")
+            if pending:
+                # Date-shaped headers or known severity/context fields also delimit malformed timestamps.
+                if RE_TRACE_HEADER.match(line) or "* * * * * * * * * * * * * *" in line:
+                    yield "\n".join(pending)
+                    pending = []
+                else:
+                    pending.append(line)
+                    if line.rstrip().endswith(")."):
+                        yield "\n".join(pending)
+                        pending = []
+                    continue
+
+            header, separator, payload = line.partition(" - ")
+            if (
+                RE_TRACE_HEADER.match(line)
+                and separator
+                and header.split()[-1:] == ["gui.display_panel"]
+                and payload.startswith("Showing the disconnect dialog (")
+                and not payload.rstrip().endswith(").")
+            ):
+                pending = [line]
+            else:
+                yield line
+    if pending:
+        yield "\n".join(pending)
 
 
 def read_text_lines(path: TargetPath) -> Iterator[str]:
