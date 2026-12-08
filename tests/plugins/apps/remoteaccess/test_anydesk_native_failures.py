@@ -63,6 +63,34 @@ NATIVE_NUMERIC_DESTINATION = (
     b"   info 2026-12-08 18:27:28.406      front   5812   5912                  app.frontend_session - "
     b"Session stopped.\r\n"
 )
+# The offline target was the earlier controlled client, which had registered before being shut down.
+# Exact registration evidence: lab/unknown-id/after-final-probe/ad.trace, physical lines 236-237.
+# Full capture SHA-256: 641b4f5dffd515f7c0ccb862a05c104c443a6eaaedd7ec7f97948576b19590f9.
+NATIVE_OFFLINE_TARGET_REGISTRATION = (
+    b"   info 2026-12-08 18:23:20.093       lsvc   6108   3732   10            anynet.connection_mgr - "
+    b"Main relay connection established.\r\n"
+    b"   info 2026-12-08 18:23:20.093       lsvc   6108   3732   10            anynet.connection_mgr - "
+    b"New user data. Client-ID: 1248439820.\r\n"
+)
+# A different Windows Sandbox client attempted that registered ID after its sandbox was closed at 18:28:13 UTC.
+# UI result: "Client Offline". This snapshot precedes any cancel, retry or power-on action.
+# Exact selected records: lab/offline-id/after-offline/ad.trace, physical lines 334, 360-361, 363-366.
+# Full capture SHA-256: f65fd7a0d6df6db37f660e24c75b71e4736eea92b87c9ff69e70511a03463eef.
+# Unlike the invalid CID probes, lookup supplies an explicit peer identity, then reports that client offline.
+# The fingerprint belongs to the disposable controlled lab client. The dialog contains an empty paragraph.
+NATIVE_OFFLINE_DESTINATION = (
+    b"   info 2026-12-08 18:37:54.856       lsvc   6112   3828   33                      app.session - "
+    b'1: Connecting to "1248439820"\r\n'
+    b"   info 2026-12-08 18:37:54.981       lsvc   6112   3828   34                anynet.any_socket - "
+    b"Client-ID: 1248439820 (FPR: 4b62cbfd3c79).\r\n"
+    b"   info 2026-12-08 18:37:54.981       lsvc   6112   3828   34                anynet.any_socket - "
+    b"Client appears to be offline.\r\n"
+    b"   info 2026-12-08 18:37:54.981      front   3320   3268                     gui.display_panel - "
+    b"Showing the disconnect dialog (This desk is not available.\n\n"
+    b"Please make sure that AnyDesk is running on the remote device and it is connected to the internet.).\r\n"
+    b"   info 2026-12-08 18:37:56.013       lsvc   6112   3828                       fiber.scheduler - "
+    b"Fiber 37 (parent: 21 'ipc_connection') terminated.\r\n"
+)
 NATIVE_DIALOG_LINES = NATIVE_ZERO_DESTINATION.splitlines(keepends=True)[-3:-1]
 NATIVE_FOLLOWING_RECORD = NATIVE_ZERO_DESTINATION.splitlines(keepends=True)[-1]
 DIALOG_MESSAGE = (
@@ -129,6 +157,76 @@ def test_anydesk_native_invalid_destination(
     assert all(record.username == user.name and record.user_id == user.sid for record in records)
     assert all(record.user_home == user.home for record in records)
     assert all(getattr(record, field) is None for record in records for field in PEER_FIELDS)
+    assert list(target_win_users.anydesk.connections()) == []
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_anydesk_native_offline_target_registration(target_win_users: Target, fs_win: VirtualFilesystem) -> None:
+    assert hashlib.sha256(NATIVE_OFFLINE_TARGET_REGISTRATION).hexdigest() == (
+        "c20f8f8db87b54cc8aad94e0c7df9712124b58b3e0d043d323a95335309125ce"
+    )
+    path = "Users/John/AppData/Roaming/AnyDesk/ad.trace"
+    fs_win.map_file_fh(path, BytesIO(NATIVE_OFFLINE_TARGET_REGISTRATION))
+    target_win_users.add_plugin(AnydeskPlugin)
+
+    records = list(target_win_users.anydesk.logs())
+
+    assert len(records) == 2
+    assert records[0].message.endswith("anynet.connection_mgr - Main relay connection established.")
+    assert records[1].message.endswith("anynet.connection_mgr - New user data. Client-ID: 1248439820.")
+    assert all(record.ts == datetime(2026, 12, 8, 18, 23, 20, 93000, tzinfo=timezone.utc) for record in records)
+    assert all(record.source == f"C:/{path}" and record.username == "John" for record in records)
+    # This registration identifies the local client, so it must not populate remote peer fields.
+    assert all(getattr(record, field) is None for record in records for field in PEER_FIELDS)
+
+
+def test_anydesk_native_offline_destination(
+    target_win_users: Target, fs_win: VirtualFilesystem, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert hashlib.sha256(NATIVE_OFFLINE_DESTINATION).hexdigest() == (
+        "829c14c62b7486dea0991d1382da49c92447d48fd822a20aadf8587ef3e55497"
+    )
+    path = "Users/John/AppData/Roaming/AnyDesk/ad.trace"
+    fs_win.map_file_fh(path, BytesIO(NATIVE_OFFLINE_DESTINATION))
+    target_win_users.add_plugin(AnydeskPlugin)
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING):
+        records = list(target_win_users.anydesk.logs())
+
+    assert len(records) == 5
+    identity_ts = datetime(2026, 12, 8, 18, 37, 54, 981000, tzinfo=timezone.utc)
+    assert [record.ts for record in records] == [
+        datetime(2026, 12, 8, 18, 37, 54, 856000, tzinfo=timezone.utc),
+        identity_ts,
+        identity_ts,
+        identity_ts,
+        datetime(2026, 12, 8, 18, 37, 56, 13000, tzinfo=timezone.utc),
+    ]
+    assert records[0].message == 'info lsvc 6112 3828 33 app.session - 1: Connecting to "1248439820"'
+    assert records[1].message == (
+        "info lsvc 6112 3828 34 anynet.any_socket - Client-ID: 1248439820 (FPR: 4b62cbfd3c79)."
+    )
+    assert records[2].message == "info lsvc 6112 3828 34 anynet.any_socket - Client appears to be offline."
+    assert records[3].message == (
+        "info front 3320 3268 gui.display_panel - Showing the disconnect dialog (This desk is not available.\n\n"
+        "Please make sure that AnyDesk is running on the remote device and it is connected to the internet.)."
+    )
+    assert records[4].message == (
+        "info lsvc 6112 3828 fiber.scheduler - Fiber 37 (parent: 21 'ipc_connection') terminated."
+    )
+    assert [record.event_type for record in records] == [None, "peer_identity", None, None, None]
+    assert records[1].remote_id == "1248439820"
+    assert records[1].remote_fingerprint == "4b62cbfd3c79"
+    assert all(
+        record.remote_ip is None and record.remote_port is None and record.relay_id is None for record in records
+    )
+    assert all(getattr(record, field) is None for i, record in enumerate(records) if i != 1 for field in PEER_FIELDS)
+    assert all("anynet_invalid_cid" not in record.message for record in records)
+    assert all(record.source == f"C:/{path}" for record in records)
+    user = target_win_users.user_details.find(username="John").user
+    assert all(record.username == user.name and record.user_id == user.sid for record in records)
+    assert all(record.user_home == user.home for record in records)
     assert list(target_win_users.anydesk.connections()) == []
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 

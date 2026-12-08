@@ -267,7 +267,8 @@ class AnydeskPlugin(RemoteAccessPlugin):
                     timestamp = datetime.strptime(f"{ts_date} {ts_time}", "%Y-%m-%d %H:%M:%S.%f").replace(
                         tzinfo=timezone.utc
                     )
-                    message = re.sub(r"\s\s+", " ", f"{level} {message}")
+                    # Normalize header spacing without flattening paragraphs in multiline dialogs.
+                    message = re.sub(r"[ \t]{2,}", " ", f"{level} {message}")
 
                     yield self.RemoteAccessLogRecord(
                         ts=timestamp,
