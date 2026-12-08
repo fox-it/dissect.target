@@ -132,6 +132,10 @@ def main() -> int:
         for opts, kwargs in plugin_args:
             parser.add_argument(*opts, **kwargs)
 
+    # Show help for the function before its required arguments are enforced
+    if args.help:
+        process_plugin_arguments(parser, args, ["--help"])
+
     # Re-parse arguments now that requested plugin arguments have been added.
     # Unknown args will automatically be shown to the user here to catch any misspelled or invalid arguments early on.
     args = parser.parse_args()
