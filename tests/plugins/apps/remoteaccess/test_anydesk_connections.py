@@ -38,6 +38,7 @@ LINUX_AUTH = (
         (WINDOWS_CONNECTIONS, [3, 5], ["REJECTED", "User"], ["Incoming", "Incoming"], "1611609953"),
         (WINDOWS_AUTH, [26, 34, 35], ["User", "Passwd", "Token"], ["Incoming", "Outgoing", "Outgoing"], "764203166"),
     ],
+    ids=["requests", "authentication"],
 )
 def test_anydesk_connections_windows(
     target_win_users: Target,

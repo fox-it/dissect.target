@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from flow.record import Record
 
     from dissect.target.helpers.fsutil import TargetPath
-    from dissect.target.plugins.general.users import UserDetails
     from dissect.target.target import Target
 
 
@@ -66,18 +65,6 @@ class AnydeskPlugin(RemoteAccessPlugin):
         "var/log/anydesk*.trace",
     )
 
-    # Anydesk Filetransfer logs when installed as a service
-    FILETRANSFER_SERVICE_LOGS = (
-        # File transfer service log
-        "sysvol/ProgramData/AnyDesk/file_transfer_trace.txt",
-    )
-
-    # User specific Anydesk filetransfer log
-    FILETRANSFER_USER_LOGS = (
-        # File transfer log
-        "AppData/Roaming/AnyDesk/file_transfer_trace.txt",
-    )
-
     # User specific Anydesk logs
     USER_GLOBS = (
         # Standard client Windows
@@ -92,7 +79,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
         ".anydesk_ad_*/*.trace",
     )
 
-    # Connection and chat logs live alongside configuration files, rather than Unix service traces.
+    # Connection, chat and file transfer logs are stored alongside configuration files.
     SERVICE_DIRS = (
         "sysvol/ProgramData/AnyDesk",
         "sysvol/ProgramData/AnyDesk/ad_*",
@@ -163,8 +150,8 @@ class AnydeskPlugin(RemoteAccessPlugin):
     def __init__(self, target: Target):
         super().__init__(target)
 
-        self.trace_files: set[tuple[TargetPath, UserDetails | None]] = set()
-        self.filetransfer_files: set[tuple[TargetPath, UserDetails | None]] = set()
+        self.trace_files: set[tuple[TargetPath, Record | None]] = set()
+        self.filetransfer_files: set[tuple[TargetPath, Record | None]] = set()
         self.connection_files: set[tuple[TargetPath, Record | None]] = set()
         self.chat_files: set[tuple[TargetPath, Record | None]] = set()
 
@@ -172,11 +159,6 @@ class AnydeskPlugin(RemoteAccessPlugin):
         for trace_glob in self.SERVICE_GLOBS:
             for path in self.target.fs.path().glob(trace_glob):
                 self.trace_files.add((path, None))
-
-        # Anydesk filetransfer service globs
-        for trace_glob in self.FILETRANSFER_SERVICE_LOGS:
-            for path in self.target.fs.path().glob(trace_glob):
-                self.filetransfer_files.add((path, None))
 
         for directory_glob in self.SERVICE_DIRS:
             for directory in self.target.fs.path().glob(directory_glob):
@@ -188,37 +170,40 @@ class AnydeskPlugin(RemoteAccessPlugin):
                 for path in user_details.home_path.glob(trace_glob):
                     self.trace_files.add((path, user_details.user))
 
-            # Anydesk filetransfer User globs
-            for trace_glob in self.FILETRANSFER_USER_LOGS:
-                for path in user_details.home_path.glob(trace_glob):
-                    self.filetransfer_files.add((path, user_details.user))
-
             for directory_glob in self.USER_DIRS:
                 for directory in user_details.home_path.glob(directory_glob):
                     self._find_artifacts(directory, user_details.user)
 
     def _find_artifacts(self, directory: TargetPath, user: Record | None) -> None:
+        """Find connection, chat and file transfer logs in an AnyDesk directory."""
         if not directory.is_dir():
             return
+
         connection_file = directory / "connection_trace.txt"
         if connection_file.is_file():
             self.connection_files.add((connection_file, user))
+
         filetransfer_file = directory / "file_transfer_trace.txt"
         if filetransfer_file.is_file():
             self.filetransfer_files.add((filetransfer_file, user))
+
         for chat_file in directory.glob("chat/*.txt"):
             if chat_file.is_file():
                 self.chat_files.add((chat_file, user))
+
         self._find_configured_chat(directory, user)
 
     def _find_configured_chat(self, directory: TargetPath, user: Record | None) -> None:
+        """Find chat logs in the directory configured in user.conf."""
         config = directory / "user.conf"
         if not config.is_file():
             return
+
         for line in read_text_lines(config):
             key, separator, value = line.strip().partition("=")
             if not separator or key.strip() != "ad.privacy.chat.path":
                 continue
+
             # Unescape path separators without changing Unicode characters.
             value = value.strip().replace("\\\\", "\\")
             if self.target.os == OperatingSystem.WINDOWS:
@@ -227,6 +212,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
                 is_absolute = value.startswith("/")
             if not is_absolute:
                 continue
+
             # Check stored paths for historical logs, regardless of the current path_cfg setting.
             chat_directory = self.target.fs.path(value)
             if chat_directory.is_dir():
@@ -432,7 +418,7 @@ def read_trace_lines(path: TargetPath) -> Iterator[str]:
 
 
 def read_text_lines(path: TargetPath) -> Iterator[str]:
-    """Read UTF-8 exports or native UTF-16 logs, including BOM-less little-endian text."""
+    """Read UTF-8 or UTF-16 logs, including BOM-less UTF-16LE."""
     with path.open("rb") as fh:
         prefix = fh.read(4)
         fh.seek(0)
@@ -447,6 +433,7 @@ def read_text_lines(path: TargetPath) -> Iterator[str]:
 
 
 def parse_minute_timestamp(value: str) -> datetime:
+    """Parse an AnyDesk timestamp with minute precision as UTC."""
     return datetime.strptime(" ".join(value.split()), "%Y-%m-%d, %H:%M").replace(tzinfo=timezone.utc)
 
 

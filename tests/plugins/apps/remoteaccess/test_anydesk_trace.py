@@ -106,7 +106,8 @@ def _map_trace(fs: VirtualFilesystem, messages: list[str]) -> None:
 
 def _assert_no_peer_details(records: list[Record]) -> None:
     for record in records:
-        assert all(getattr(record, field) is None for field in PEER_FIELDS), record.message
+        for field in PEER_FIELDS:
+            assert getattr(record, field) is None, (record.message, field)
 
 
 def test_anydesk_trace_peer_identity(target_win_users: Target, fs_win: VirtualFilesystem) -> None:

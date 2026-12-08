@@ -37,7 +37,7 @@ NATIVE_LINUX_TEXT = (
 )
 
 
-def _assert_native_transfers(records: list[Record], upload_direction: str) -> None:
+def _assert_native_transfers(records: list[Record], first_direction: str) -> None:
     # Network loss emitted no terminal row; preserve that absence and the rounded sizes.
     assert [
         (record.status, str(record.filename), record.transferred_size, record.total_size) for record in records
@@ -53,10 +53,8 @@ def _assert_native_transfers(records: list[Record], upload_direction: str) -> No
         ("start", "lab-random-256MiB-network-drop.bin", "~0 B", "256.00 MiB"),
     ]
     assert all(record.method == "File Manager" for record in records)
-    assert {record.direction for record in records[:2]} == {upload_direction}
-    assert {record.direction for record in records[2:]} == (
-        {"download"} if upload_direction == "upload" else {"upload"}
-    )
+    assert {record.direction for record in records[:2]} == {first_direction}
+    assert {record.direction for record in records[2:]} == ({"download"} if first_direction == "upload" else {"upload"})
     assert records[0].ts == datetime(2026, 12, 8, 17, 27, tzinfo=timezone.utc)
     assert records[-2].ts == datetime(2026, 12, 8, 18, 49, tzinfo=timezone.utc)
     assert records[-1].ts == datetime(2026, 12, 8, 19, 4, tzinfo=timezone.utc)
