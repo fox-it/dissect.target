@@ -219,7 +219,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
             key, separator, value = line.strip().partition("=")
             if not separator or key.strip() != "ad.privacy.chat.path":
                 continue
-            # Native AnyDesk config escapes backslashes. Decode only that escape, preserving Unicode paths.
+            # Unescape path separators without changing Unicode characters.
             value = value.strip().replace("\\\\", "\\")
             if self.target.os == OperatingSystem.WINDOWS:
                 is_absolute = PureWindowsPath(value).is_absolute()
@@ -227,8 +227,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
                 is_absolute = value.startswith("/")
             if not is_absolute:
                 continue
-            # A stored path may still contain historical logs when path_cfg no longer selects custom logging.
-            # Resolve only in the target filesystem, including mapped UNC paths; never access the host or network.
+            # Check stored paths for historical logs, regardless of the current path_cfg setting.
             chat_directory = self.target.fs.path(value)
             if chat_directory.is_dir():
                 for chat_file in chat_directory.glob("*.txt"):
@@ -247,9 +246,8 @@ class AnydeskPlugin(RemoteAccessPlugin):
         Log files (.trace files) can be stored on various locations, based on target OS and client type.
         Timestamps in trace files do not carry a time zone designator (TZD) but are in fact UTC.
 
-        Explicit peer identity and login messages also expose remote IDs and endpoints. These fields describe only
-        the current log line; IDs and IPs from different lines are not correlated. A peer login does not by itself
-        establish that a remote desktop session was accepted. Local and relay addresses are not remote peer addresses.
+        Extract peer fields from explicit identity/login messages, without correlating separate lines.
+        A peer login alone does not establish that a remote-control session was accepted.
 
         References:
             - https://www.inversecos.com/2021/02/forensic-analysis-of-anydesk-logs.html
@@ -286,13 +284,9 @@ class AnydeskPlugin(RemoteAccessPlugin):
     def connections(self) -> Iterator[ConnectionRecord]:
         """Yield connection-request events from ``connection_trace.txt``.
 
-        Preserve incoming/outgoing direction, the original authorization value, remote alias and remote ID.
-        ``User`` denotes manual acceptance and ``REJECTED`` denotes refusal; ``Passwd`` and ``Token`` describe
-        authentication methods. Unknown authorization values are preserved. These are request events, not complete
-        sessions: no session duration or successful remote-control activity is inferred.
-
-        Timestamps have minute precision and no timezone marker; interpret them as UTC, as documented in forensic
-        analyses. The alias column can repeat the remote ID when no alias is set.
+        ``User`` denotes acceptance, ``REJECTED`` refusal, and ``Passwd``/``Token`` authentication methods.
+        Preserve unknown authorization labels. Records describe requests, not session duration or activity.
+        Timestamps are interpreted as UTC with minute precision. The alias may repeat the remote ID.
 
         References:
             - https://support.anydesk.com/docs/what-are-trace-files
@@ -317,15 +311,9 @@ class AnydeskPlugin(RemoteAccessPlugin):
     def chat(self) -> Iterator[ChatRecord]:
         """Yield timestamped chat blocks from default and configured AnyDesk chat directories.
 
-        The filename identifies the remote device. Each timestamp header applies to a block, which may contain
-        multiple messages without individual timestamps. ``block_ts`` is interpreted as UTC; it is not an exact
-        message timestamp or a session start. Preserve the block text, including localized sender labels and
-        multiline messages. Text without a valid header is returned with ``block_ts=None``.
-
-        Chat can occur before a connection is accepted and does not prove a successful remote-control session.
-        Absolute paths stored in ``user.conf`` under ``ad.privacy.chat.path`` are also searched within the target.
-        Stored paths remain useful for historical logs even if the current logging mode disables or changes them.
-        Relative configured paths are not resolved without a known base directory.
+        The filename identifies the remote device. ``block_ts`` is the UTC block timestamp, not an individual
+        message timestamp; it is ``None`` for text without a valid header. Chat can precede session acceptance.
+        Also search absolute ``ad.privacy.chat.path`` values from ``user.conf`` for historical logs.
 
         References:
             - https://support.anydesk.com/docs/chat
@@ -373,9 +361,8 @@ class AnydeskPlugin(RemoteAccessPlugin):
         """Parse AnyDesk filetransfer files.
 
         AnyDesk is a remote desktop application and can be used by adversaries to get (persistent) access to a machine.
-        File transfer (``file_transfer_trace.txt``) files record upload and download activity from the local client's
-        perspective. Preserve the method, status and direction labels as logged. File sizes are display strings,
-        including the approximate ``~`` marker; no exact byte counts are inferred from rounded values.
+        ``file_transfer_trace.txt`` records uploads/downloads from the local client's perspective.
+        Keep status labels and rounded size strings as logged; they do not establish exact byte counts.
         Timestamps in trace files do not carry a time zone designator (TZD) but are in fact UTC.
         """
         for path, user in self.filetransfer_files:
@@ -412,7 +399,7 @@ class AnydeskPlugin(RemoteAccessPlugin):
 
 
 def read_trace_lines(path: TargetPath) -> Iterator[str]:
-    """Keep the observed multiline disconnect dialog in one trace record."""
+    """Keep multiline disconnect dialogs in one trace record."""
     pending = []
     with path.open("rt", errors="backslashreplace") as fh:
         for line in fh:
