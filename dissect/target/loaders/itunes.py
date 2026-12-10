@@ -7,7 +7,7 @@ from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 from dissect.database.sqlite3 import SQLite3
-from dissect.util.plist import NSKeyedArchiver
+from dissect.util.serialization.plist import NSKeyedArchiver
 
 from dissect.target.exceptions import LoaderError
 from dissect.target.filesystems.itunes import ITunesFilesystem
