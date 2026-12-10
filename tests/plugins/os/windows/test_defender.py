@@ -501,9 +501,11 @@ def test_defender_mplogs_lines(target_win: Target, fs_win: VirtualFilesystem, tm
 def test_recover_quarantined_file_streams_valid_param(stream_id: int, extension: str) -> None:
     quarantine_buf = b"\x69" * 32
     quarantine_stream = rc4_crypt(
-        c_defender.WIN32_STREAM_ID(
-            stream_id, c_defender.STREAM_ATTRIBUTES.STREAM_NORMAL_ATTRIBUTE, len(quarantine_buf), 0
-        ).dumps()
+        bytes(
+            c_defender.WIN32_STREAM_ID(
+                stream_id, c_defender.STREAM_ATTRIBUTES.STREAM_NORMAL_ATTRIBUTE, len(quarantine_buf), 0
+            )
+        )
         + quarantine_buf
     )
 
@@ -515,9 +517,11 @@ def test_recover_quarantined_file_streams_valid_param(stream_id: int, extension:
 
 def test_recover_quarantined_file_streams_invalid() -> None:
     quarantine_buf = b"\x69" * 32
-    valid_quarantine_stream = c_defender.WIN32_STREAM_ID(
-        STREAM_ID.EA_DATA, c_defender.STREAM_ATTRIBUTES.STREAM_NORMAL_ATTRIBUTE, len(quarantine_buf), 0
-    ).dumps()
+    valid_quarantine_stream = bytes(
+        c_defender.WIN32_STREAM_ID(
+            STREAM_ID.EA_DATA, c_defender.STREAM_ATTRIBUTES.STREAM_NORMAL_ATTRIBUTE, len(quarantine_buf), 0
+        )
+    )
 
     # Make stream ID invalid.
     invalid_quarantine_stream = b"\x69" + valid_quarantine_stream[1:]

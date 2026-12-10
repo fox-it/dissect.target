@@ -59,9 +59,9 @@ def mocked_nt61_file(version: int, pathname: str) -> tuple[dict, Mock]:
     winnt_variations = TYPE_VARIATIONS.get(version)
 
     nt_header = winnt_variations.get("header")
-    nt_header_data = nt_header(magic=0, num_entries=1).dumps()
+    nt_header_data = bytes(nt_header(magic=0, num_entries=1))
     nt_entry_header = winnt_variations.get("header_function")
-    nt_entry_header_data = nt_entry_header(nt_header_data)().dumps()
+    nt_entry_header_data = bytes(nt_entry_header(nt_header_data)())
 
     open_file = mock_open().return_value
     open_file.read.side_effect = [
@@ -80,7 +80,7 @@ def created_header_win8plus(crc_check: bool, version: int) -> tuple[dict, Mock]:
 
     additional_kwargs = TEST_ARGUMENTS.get(version, {})
 
-    data = data_header(path="", **additional_kwargs).dumps()
+    data = bytes(data_header(path="", **additional_kwargs))
     entry = entry_header()
 
     if hasattr(entry, "data"):
@@ -90,7 +90,7 @@ def created_header_win8plus(crc_check: bool, version: int) -> tuple[dict, Mock]:
     if crc_check:
         entry.crc = binascii.crc32(data)
 
-    mocked_file = mock_open(read_data=entry.dumps())
+    mocked_file = mock_open(read_data=bytes(entry))
     return variations, mocked_file
 
 
@@ -104,9 +104,9 @@ def mocked_nt52_file(offset: int, pathname: str) -> tuple[dict, Mock]:
     winnt_variations = TYPE_VARIATIONS.get(SHIMCACHE_WIN_TYPE.VERSION_NT52)
 
     nt_header = winnt_variations.get("header")
-    nt_header_data = nt_header(magic=0, num_entries=1).dumps()
+    nt_header_data = bytes(nt_header(magic=0, num_entries=1))
     nt_entry_header = winnt_variations.get("header_function")
-    nt_entry_header_data = nt_entry_header(b"\x00" * 32)(_padding=offset).dumps()
+    nt_entry_header_data = bytes(nt_entry_header(b"\x00" * 32)(_padding=offset))
 
     length = len(c_shim.NT52_ENTRY_32 if offset else c_shim.NT52_ENTRY_64)
 
