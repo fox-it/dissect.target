@@ -7,7 +7,7 @@ import random
 import sys
 from typing import TYPE_CHECKING
 
-from dissect.cstruct import util
+from dissect.cstruct import dump as util
 
 from dissect.target.exceptions import TargetError
 from dissect.target.helpers.logging import get_logger
