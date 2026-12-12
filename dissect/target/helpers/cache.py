@@ -108,7 +108,12 @@ class Cache:
         target: Target = args[0].target
 
         output = getattr(self.wrapper, "__output__", None)
-        if output not in ("record", "yield", "none"):
+        if output == "none":
+            # A function without output has nothing to cache, and passing it through the file cache would
+            # replace its return value with a generator.
+            return self.func(*args, **kwargs)
+
+        if output not in ("record", "yield"):
             # Cache property and default outputs on the target object itself
             func_cache = target._cache.setdefault(self.fname, {})
             key = (args[1:], frozenset(sorted(kwargs.items())))

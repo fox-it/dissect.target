@@ -123,3 +123,33 @@ def test_cache_write_failure_behavior(target_bare: Target, tmp_path: Path) -> No
     # CacheWriter should be an empty iterable
     with pytest.raises(StopIteration):
         next(gen_failure)
+
+
+def test_cache_output_none(target_bare: Target, tmp_path: Path) -> None:
+    """A function with output="none" returns its own result and never touches the file cache."""
+    cache_dir = tmp_path / "cache"
+    target_bare._config.CACHE_DIR = str(cache_dir)
+
+    class MockPlugin:
+        def __init__(self, target: Target):
+            self.target = target
+            self.calls = 0
+
+        def action(self) -> None:
+            self.calls += 1
+
+    plugin = MockPlugin(target_bare)
+
+    cache = Cache(MockPlugin.action)
+
+    def wrapper(*args: Any, **kwargs: Any) -> None:
+        return cache.call(*args, **kwargs)
+
+    wrapper.__output__ = "none"
+    cache.wrapper = wrapper
+
+    assert wrapper(plugin) is None
+    assert wrapper(plugin) is None
+    # Nothing is cached, so the function runs every time
+    assert plugin.calls == 2
+    assert not cache_dir.exists()
