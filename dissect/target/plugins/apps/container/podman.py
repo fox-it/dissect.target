@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from dissect.database.exception import Error as DBError
 from dissect.database.sqlite3 import SQLite3
 
-from dissect.target.exceptions import UnsupportedPluginError
+from dissect.target.exceptions import FilesystemError, UnsupportedPluginError
 from dissect.target.helpers.record import TargetRecordDescriptor
 from dissect.target.plugin import export
 from dissect.target.plugins.apps.container.container import (
@@ -29,6 +29,16 @@ if TYPE_CHECKING:
 PodmanImageRecord = TargetRecordDescriptor(
     "application/container/podman/image",
     COMMON_IMAGE_FIELDS,
+)
+
+PodmanImagePullRecord = TargetRecordDescriptor(
+    "application/container/podman/image/pull",
+    [
+        ("datetime", "ts"),
+        ("string", "image_id"),
+        ("string", "name"),
+        ("path", "source"),
+    ],
 )
 
 PodmanContainerRecord = TargetRecordDescriptor(
@@ -102,6 +112,18 @@ class PodmanPlugin(ContainerPlugin):
     def __init__(self, target: Target):
         super().__init__(target)
         self.installs = set(self.find_installs())
+        run = self.target.fs.path("/run")
+        # Podman's Linux rootful default is /run/libpod; its man page also documents /run/libpod/tmp.
+        self.event_logs = [
+            path
+            for pattern in (
+                "libpod/events/events.log",
+                "libpod/tmp/events/events.log",
+                "user/*/libpod/tmp/events/events.log",
+            )
+            for path in run.glob(pattern)
+            if path.is_file()
+        ]
 
     def find_installs(self) -> Iterator[tuple[Path, UserDetails | None]]:
         for path in self.SYSTEM_PATHS:
@@ -114,8 +136,8 @@ class PodmanPlugin(ContainerPlugin):
                     yield dir, user_details
 
     def check_compatible(self) -> None:
-        if not self.installs:
-            raise UnsupportedPluginError("No Podman install folders found on target")
+        if not self.installs and not self.event_logs:
+            raise UnsupportedPluginError("No Podman install folders or event logs found on target")
 
     @export(record=PodmanImageRecord)
     def images(self) -> Iterator[PodmanImageRecord]:
@@ -141,7 +163,6 @@ class PodmanPlugin(ContainerPlugin):
                 if image_name := image.get("names", [None])[0]:
                     name, _, tag = image_name.rpartition(":")
 
-                # TODO: when was the image pulled? It is not `created`.
                 yield PodmanImageRecord(
                     name=name,
                     tag=tag,
@@ -151,6 +172,38 @@ class PodmanPlugin(ContainerPlugin):
                     source=images_json,
                     _target=self.target,
                 )
+
+    @export(record=PodmanImagePullRecord)
+    def image_pulls(self) -> Iterator[PodmanImagePullRecord]:
+        """Yield image pull events retained by Podman's file event logger in the default Linux runtime directories.
+
+        References:
+            - https://docs.podman.io/en/stable/markdown/podman-events.1.html
+            - https://docs.podman.io/en/stable/markdown/podman.1.html
+        """
+        for path in self.event_logs:
+            try:
+                yield from self._image_pulls_from_log(path)
+            except (OSError, FilesystemError) as e:  # noqa: PERF203
+                self.target.log.warning("Unable to read Podman event log %s: %s", path, e)
+                self.target.log.debug("", exc_info=e)
+
+    def _image_pulls_from_log(self, path: Path) -> Iterator[PodmanImagePullRecord]:
+        with path.open("rb") as fh:
+            for line in fh:
+                try:
+                    event = json.loads(line)
+                    if event["Type"] == "image" and event["Status"] == "pull":
+                        yield PodmanImagePullRecord(
+                            ts=event["Time"],
+                            image_id=event.get("ID"),
+                            name=event.get("Name"),
+                            source=path,
+                            _target=self.target,
+                        )
+                except (KeyError, TypeError, ValueError) as e:  # noqa: PERF203
+                    self.target.log.warning("Unable to parse Podman event in %s", path)
+                    self.target.log.debug("", exc_info=e)
 
     @export(record=PodmanContainerRecord)
     def containers(self) -> Iterator[PodmanContainerRecord]:
