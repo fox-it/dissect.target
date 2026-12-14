@@ -387,7 +387,7 @@ class Filesystem:
         """
         try:
             return self.get(path).is_file(follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_dir(self, path: str, follow_symlinks: bool = True) -> bool:
@@ -405,7 +405,7 @@ class Filesystem:
         """
         try:
             return self.get(path).is_dir(follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_symlink(self, path: str) -> bool:
@@ -419,7 +419,7 @@ class Filesystem:
         """
         try:
             return self.get(path).is_symlink()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def readlink(self, path: str) -> str:
@@ -950,7 +950,7 @@ class DirEntry:
         """
         try:
             return stat.S_ISDIR(self.stat(follow_symlinks=follow_symlinks).st_mode)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_file(self, *, follow_symlinks: bool = True) -> bool:
@@ -960,7 +960,7 @@ class DirEntry:
         """
         try:
             return stat.S_ISREG(self.stat(follow_symlinks=follow_symlinks).st_mode)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_symlink(self) -> bool:
@@ -1231,7 +1231,7 @@ class VirtualSymlink(FilesystemEntry):
 
         try:
             return self.readlink_ext().is_dir()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_file(self, follow_symlinks: bool = True) -> bool:
@@ -1240,7 +1240,7 @@ class VirtualSymlink(FilesystemEntry):
 
         try:
             return self.readlink_ext().is_file()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_symlink(self) -> bool:
@@ -1738,13 +1738,13 @@ class LayerFilesystemEntry(FilesystemEntry):
     def is_file(self, follow_symlinks: bool = True) -> bool:
         try:
             return self._resolve(follow_symlinks=follow_symlinks)._exec("is_file", follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_dir(self, follow_symlinks: bool = True) -> bool:
         try:
             return self._resolve(follow_symlinks=follow_symlinks)._exec("is_dir", follow_symlinks=follow_symlinks)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def is_symlink(self) -> bool:
