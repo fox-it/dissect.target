@@ -170,6 +170,12 @@ class IISLogsPlugin(WebserverPlugin):
         See function ``iis.logs`` for more information and more verbose IIS records.
         """
         for iis_record in self.logs():
+            # IIS records already express the elapsed time in milliseconds.
+            try:
+                duration = int(iis_record.process_time_ms or "")
+            except ValueError:
+                duration = -1
+
             yield WebserverAccessLogRecord(
                 ts=iis_record.ts,
                 webserver="iis",
@@ -183,6 +189,7 @@ class IISLogsPlugin(WebserverPlugin):
                 bytes_sent=iis_record.response_size_bytes,
                 referer=getattr(iis_record, "cs_referer", None),
                 useragent=getattr(iis_record, "cs_user_agent", None),
+                response_time_ms=duration if duration >= 0 else None,
                 source=iis_record.source,
                 _target=self.target,
             )
