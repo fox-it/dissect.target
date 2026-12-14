@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from dissect.cstruct import cstruct
+from dissect.cstruct.util import offsetof
 
 from dissect.target.plugins.os.windows.dpapi.crypto import (
     CipherAlgorithm,
@@ -62,8 +63,7 @@ class Blob:
         self.cipher_text = self._blob.cipherText
 
         # All the blob data between the version, provider and sign fields
-        # TODO: Replace with future offsetof function in cstruct
-        self.blob = data[c_blob.DPAPIBlob.lookup["mkVersion"].offset : -(self._blob.signLength + len(c_blob.DWORD))]
+        self.blob = data[offsetof(c_blob.DPAPIBlob, "mkVersion") : -(self._blob.signLength + len(c_blob.DWORD))]
         self.sign = self._blob.sign
 
         self.clear_text = None

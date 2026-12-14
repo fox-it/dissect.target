@@ -100,7 +100,7 @@ def test_read_bin_file_unknown(target_win: Target, path: str) -> None:
 
     header_1 = c_recyclebin.header_v1(version=0, file_size=0x20, timestamp=0x20, filename="hello_world" + "\x00" * 249)
 
-    with patch.object(Path, "open", mock_open(read_data=header_1.dumps())):
+    with patch.object(Path, "open", mock_open(read_data=bytes(header_1))):
         normal_path = Path(path)
 
         output = next(recycle_plugin.read_bin_file(normal_path), None)
@@ -127,7 +127,7 @@ def test_reading_deleted_directory_entries(target_win: Target, tmp_path: Path) -
     filename = "c:\\path\\to\\hello_world\0"
     header = c_recyclebin.header_v2(version=2, file_size=0, filename_length=len(filename), filename=filename)
 
-    tmp_path.joinpath("$Ihello_world").write_bytes(header.dumps())
+    tmp_path.joinpath("$Ihello_world").write_bytes(bytes(header))
     tmp_path.joinpath("$Rhello_world").mkdir()
     tmp_path.joinpath("$Rhello_world/data.txt").touch()
 
