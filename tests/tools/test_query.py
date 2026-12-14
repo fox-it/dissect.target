@@ -13,6 +13,8 @@ from dissect.target.tools.query import main as target_query
 from tests._utils import absolute_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from dissect.target.target import Target
 
 
@@ -592,3 +594,65 @@ def test_plugin_argument_unknown(capsys: pytest.CaptureFixture, monkeypatch: pyt
 
     _, err = capsys.readouterr()
     assert "error: unrecognized arguments: --some-unknown-arg" in err
+
+
+@pytest.mark.parametrize("help_flag", ["-h", "--help"])
+def test_plugin_help_required_argument(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, help_flag: str
+) -> None:
+    """Test that help is shown for a plugin with a required argument."""
+    with monkeypatch.context() as m:
+        m.setattr("sys.argv", ["target-query", "-f", "yara", help_flag])
+
+        with pytest.raises(SystemExit) as exc_info:
+            target_query()
+
+    out, err = capsys.readouterr()
+    assert exc_info.value.code == 0
+    assert "usage: target-query -f yara" in out
+    assert "--rules" in out
+    assert "arguments are required" not in err
+
+
+def test_plugin_help_multiple_functions(capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that help is shown for the first function when multiple functions are requested."""
+    with monkeypatch.context() as m:
+        m.setattr("sys.argv", ["target-query", "-f", "walkfs,yara", "-h"])
+
+        with pytest.raises(SystemExit) as exc_info:
+            target_query()
+
+    out, _ = capsys.readouterr()
+    assert exc_info.value.code == 0
+    assert "usage: target-query -f walkfs" in out
+
+
+def test_plugin_help_plugin_path(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that help is shown for a plugin with a required argument loaded using ``--plugin-path``."""
+    plugin_source = """
+from dissect.target.plugin import Plugin, arg, export
+
+
+class HelpPlugin(Plugin):
+    def check_compatible(self) -> None:
+        pass
+
+    @export(output="none")
+    @arg("--req", required=True)
+    def myfunc(self, req: str) -> None:
+        pass
+"""
+    (tmp_path / "helpplugin.py").write_text(plugin_source)
+
+    with monkeypatch.context() as m:
+        m.setattr("sys.argv", ["target-query", "--plugin-path", str(tmp_path), "-f", "myfunc", "-h"])
+
+        with pytest.raises(SystemExit) as exc_info:
+            target_query()
+
+    out, err = capsys.readouterr()
+    assert exc_info.value.code == 0
+    assert "--req" in out
+    assert "arguments are required" not in err
