@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import textwrap
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,8 +12,68 @@ from dissect.target.plugins.apps.container.podman import PodmanPlugin
 from tests._utils import absolute_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from dissect.target.filesystem import VirtualFilesystem
     from dissect.target.target import Target
+
+
+@pytest.mark.parametrize("tmpdir", ["/run/libpod", "/run/libpod/tmp", "/run/user/1000/libpod/tmp"])
+def test_podman_image_pulls(target_unix_users: Target, fs_unix: VirtualFilesystem, tmpdir: str) -> None:
+    path = f"{tmpdir}/events/events.log"
+    image_id = "1a" * 32
+    name = "example.test/images/base:stable"
+    entries = [
+        {
+            "Type": "image",
+            "Status": "pull",
+            "Time": "2025-04-09T13:02:03.123456789+02:00",
+            "ID": image_id,
+            "Name": name,
+        },
+        {"Type": "container", "Status": "create", "Time": "2025-04-09T11:03:00Z", "Image": name},
+        {"Type": "image", "Status": "pull-error", "Time": "2025-04-09T11:04:00Z", "Name": name},
+        {"Type": "image", "Status": "pull", "Time": "2025-04-10T11:02:03Z", "ID": image_id, "Name": name},
+    ]
+    fs_unix.map_file_fh(path, BytesIO("\n".join(json.dumps(event) for event in entries).encode()))
+    target_unix_users.add_plugin(PodmanPlugin)
+
+    records = list(target_unix_users.container.image_pulls())
+    assert [(record.ts, record.image_id, record.name, str(record.source)) for record in records] == [
+        (datetime(2025, 4, 9, 11, 2, 3, 123456, tzinfo=timezone.utc), image_id, name, path),
+        (datetime(2025, 4, 10, 11, 2, 3, tzinfo=timezone.utc), image_id, name, path),
+    ]
+
+
+def test_podman_images_without_pull_events(target_unix_podman: Target) -> None:
+    target_unix_podman.add_plugin(PodmanPlugin)
+    assert list(target_unix_podman.container.image_pulls()) == []
+
+
+def test_podman_inaccessible_event_log(
+    target_unix_users: Target, fs_unix: VirtualFilesystem, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    first_log = tmp_path / "events.log"
+    first_log.touch()
+    fs_unix.map_file("/run/libpod/events/events.log", first_log)
+    other_path = "/run/user/1000/libpod/tmp/events/events.log"
+    event = {
+        "Name": "busybox",
+        "Status": "pull",
+        "Time": "2022-04-06T11:26:42.723667951+02:00",
+        "Type": "image",
+        "Attributes": None,
+    }
+    fs_unix.map_file_fh(other_path, BytesIO(json.dumps(event).encode()))
+    target_unix_users.add_plugin(PodmanPlugin)
+    first_log.unlink()
+
+    (record,) = target_unix_users.container.image_pulls()
+    assert "Unable to read Podman event log /run/libpod/events/events.log" in caplog.text
+    assert record.ts == datetime(2022, 4, 6, 9, 26, 42, 723667, tzinfo=timezone.utc)
+    assert record.image_id is None
+    assert record.name == "busybox"
+    assert str(record.source) == other_path
 
 
 @pytest.fixture
