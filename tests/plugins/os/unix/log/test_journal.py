@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -7,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from flow.record.fieldtypes import datetime as dt
 
+from dissect.target.plugins.os.unix.log import journal
 from dissect.target.plugins.os.unix.log.journal import JournalMessagePriority, JournalPlugin
 from tests._utils import absolute_path
 
@@ -93,3 +95,76 @@ def test_journal_plugin_priority_enum(input: int, expected_name: str, expected_v
     priority = JournalMessagePriority(input)
     assert priority.name == expected_name
     assert priority.value == expected_value
+
+
+class CountingFile(io.BytesIO):
+    """A file that counts the bytes read from it."""
+
+    def __init__(self, data: bytes):
+        super().__init__(data)
+        self.bytes_read = 0
+
+    def read(self, n: int | None = -1) -> bytes:
+        data = super().read(n)
+        self.bytes_read += len(data)
+        return data
+
+    def readinto(self, b: bytearray) -> int:
+        n = super().readinto(b)
+        self.bytes_read += n
+        return n
+
+
+def test_journal_reads_file_once(target_unix: Target, fs_unix: VirtualFilesystem) -> None:
+    """Parsing reads each journal file about once, not a block per object it seeks to."""
+    with absolute_path("_data/plugins/os/unix/log/journal/user-1000.journal").open("rb") as fh:
+        data = fh.read()
+    counting = CountingFile(data)
+    fs_unix.map_file_fh("var/log/journal/deadbeef/user-1000.journal", counting)
+    target_unix.add_plugin(JournalPlugin)
+
+    assert len(list(target_unix.journal())) == 17986
+    assert counting.bytes_read <= len(data) * 1.1
+
+
+@pytest.mark.parametrize("name", ["journal", "system.journal", "unused.journal", "user-1000.journal"])
+def test_journal_in_memory_matches_streamed(name: str, target_unix: Target) -> None:
+    """Files over the in-memory limit are streamed; both paths yield the same entries."""
+    with absolute_path(f"_data/plugins/os/unix/log/journal/{name}").open("rb") as fh:
+        data = fh.read()
+
+    in_memory = list(journal.JournalFile(io.BytesIO(data), target_unix))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(journal, "JOURNAL_MAX_IN_MEMORY", 0)
+        streamed_file = journal.JournalFile(io.BytesIO(data), target_unix)
+        assert streamed_file._buf is None
+        streamed = list(streamed_file)
+
+    assert in_memory
+    assert in_memory == streamed
+
+
+def test_journal_truncated(caplog: pytest.LogCaptureFixture, target_unix: Target) -> None:
+    """A truncated file yields the entries before the truncation and a warning."""
+    with absolute_path("_data/plugins/os/unix/log/journal/user-1000.journal").open("rb") as fh:
+        data = fh.read()
+    entries = list(journal.JournalFile(io.BytesIO(data), target_unix))
+
+    array_offset = journal.JournalFile(io.BytesIO(data), target_unix).header.entry_array_offset
+    while next_offset := int.from_bytes(data[array_offset + 16 : array_offset + 24], "little"):
+        array_offset = next_offset
+
+    # Cut the file right before its last entry array, and after the first item of that array. The first entry of an
+    # array is stored before the array, so the second file has one more entry.
+    counts = []
+    for size in (array_offset, array_offset + 32):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, target_unix.log.name):
+            truncated = list(journal.JournalFile(io.BytesIO(data[:size]), target_unix))
+
+        assert truncated == entries[: len(truncated)]
+        assert f"Truncated journal file at offset 0x{array_offset:X}" in caplog.text
+        counts.append(len(truncated))
+
+    assert 0 < counts[0] < len(entries)
+    assert counts[1] == counts[0] + 1

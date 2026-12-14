@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import io
 import lzma
+import struct
 import sys
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from dissect.cstruct import cstruct
 from dissect.util import ts
 from dissect.util.compression import lz4
+from dissect.util.stream import AlignedStream
 
 from dissect.target.exceptions import UnsupportedPluginError
 from dissect.target.helpers.logging import get_logger
@@ -27,6 +31,13 @@ else:
 
 
 log = get_logger(__name__)
+
+# Journal files up to this size are read into memory once and parsed from there. Parsing seeks to every object an
+# entry references, so reading through a file handle costs a block read per object; journald caps its files at
+# 128 MiB by default. Larger files are read through a cache of large blocks instead.
+JOURNAL_MAX_IN_MEMORY = 512 * 1024 * 1024
+JOURNAL_CACHE_BLOCK_SIZE = 1024 * 1024
+JOURNAL_CACHE_BLOCKS = 64
 
 # The events have undocumented fields that are not part of the record
 JournalRecord = TargetRecordDescriptor(
@@ -330,6 +341,19 @@ class JournalFile:
         if self.header.signature != c_journal.HEADER_SIGNATURE:
             raise ValueError(f"Journal file has invalid magic header: {self.header.signature!r}'")
 
+        flags = self.header.incompatible_flags
+        self._compact = bool(flags & c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPACT)
+        # Decoded DATA objects by offset. Entries share most of their DATA objects (hostname, unit, uid, ...).
+        self._data_cache: dict[int, tuple[str, str] | None] = {}
+
+        size = self.fh.seek(0, io.SEEK_END)
+        self._buf: memoryview | None = None
+        if size <= JOURNAL_MAX_IN_MEMORY:
+            self.fh.seek(0)
+            self._buf = memoryview(self.fh.read())
+        else:
+            self.fh = _BlockCacheStream(self.fh, size)
+
     def decode_value(self, value: bytes) -> tuple[str, str]:
         """Decode the given bytes to a key value pair."""
         value = value.decode(errors="surrogateescape").strip().lstrip("_")
@@ -339,6 +363,130 @@ class JournalFile:
 
     def __iter__(self) -> Iterator[dict[str, int | str]]:
         """Iterate over the entry objects to read payloads."""
+        if self._buf is not None:
+            yield from self._iter_buffer()
+        else:
+            yield from self._iter_stream()
+
+    def _iter_buffer(self) -> Iterator[dict[str, int | str]]:
+        """Iterate over the entries of a journal file held in memory.
+
+        Yields the same events as :meth:`_iter_stream`, unpacking the objects with ``struct`` instead of cstruct.
+        """
+        buf = self._buf
+        size = len(buf)
+        width, item_format = (4, "I") if self._compact else (8, "Q")
+        offset = self.header.entry_array_offset
+
+        while offset != 0:
+            if offset + _ENTRY_ARRAY_HEADER.size > size:
+                self.target.log.warning("Truncated journal file at offset 0x%X", offset)
+                break
+
+            object_type, object_size, next_offset = _ENTRY_ARRAY_HEADER.unpack_from(buf, offset)
+            if object_type == c_journal.ObjectType.OBJECT_UNUSED:
+                self.target.log.warning(
+                    "ObjectType OBJECT_UNUSED encountered for next OBJECT_ENTRY_ARRAY offset at 0x%X. "
+                    "This indicates allocated space in the journal file which is not used yet.",
+                    offset,
+                )
+                break
+
+            if object_type != c_journal.ObjectType.OBJECT_ENTRY_ARRAY:
+                raise ValueError(f"Expected OBJECT_ENTRY_ARRAY or OBJECT_UNUSED at offset {offset}")
+
+            start = offset + _ENTRY_ARRAY_HEADER.size
+            count = max(object_size - _ENTRY_ARRAY_HEADER.size, 0) // width
+            if start + count * width > size:
+                # Read the part of the array that is there, the next array is past the end of the file as well
+                self.target.log.warning("Truncated journal file at offset 0x%X", offset)
+                count = (size - start) // width
+                next_offset = 0
+
+            for entry_object_offset in struct.unpack_from(f"<{count}{item_format}", buf, start):
+                if entry_object_offset:
+                    event = self._parse_entry_buffer(entry_object_offset)
+                    if event is not None:
+                        yield event
+
+            offset = next_offset
+
+    def _parse_entry_buffer(self, offset: int) -> dict[str, int | str] | None:
+        buf = self._buf
+        size = len(buf)
+
+        items = None
+        if offset + _ENTRY_HEADER.size <= size:
+            object_size, realtime = _ENTRY_HEADER.unpack_from(buf, offset)
+            start = offset + _ENTRY_HEADER.size
+            if self._compact:
+                count = max(object_size - _ENTRY_HEADER.size, 0) // 4
+                if start + count * 4 <= size:
+                    items = struct.unpack_from(f"<{count}I", buf, start)
+            else:
+                count = max(object_size - _ENTRY_HEADER.size, 0) // 16
+                if start + count * 16 <= size:
+                    # EntryItem is (object_offset, hash), keep the offsets
+                    items = struct.unpack_from(f"<{count * 2}Q", buf, start)[0::2]
+
+        if items is None:
+            self.target.log.warning("Unable to read Journal EntryObject at offset %s in: %s", offset, self.fh)
+            return None
+
+        event = {"ts": ts.from_unix_us(realtime)}
+        cache = self._data_cache
+        for item_offset in items:
+            try:
+                key_value = cache[item_offset]
+            except KeyError:
+                key_value = self._parse_data_buffer(item_offset)
+                if len(cache) >= _DATA_CACHE_SIZE:
+                    cache.clear()
+                cache[item_offset] = key_value
+
+            if key_value is not None:
+                event[key_value[0]] = key_value[1]
+
+        return event
+
+    def _read_data_buffer(self, offset: int) -> tuple[int, bytes]:
+        """Return the flags and the payload of the DATA object at ``offset``."""
+        buf = self._buf
+        flags, object_size = _OBJECT_HEADER.unpack_from(buf, offset)
+        start = offset + (72 if self._compact else 64)
+        end = offset + object_size
+        if end < start or end > len(buf):
+            raise EOFError(f"DataObject at offset {offset} runs past the end of the file")
+        return flags, bytes(buf[start:end])
+
+    def _parse_data_buffer(self, offset: int) -> tuple[str, str] | None:
+        try:
+            if self._buf[offset] != c_journal.ObjectType.OBJECT_DATA:
+                return None
+
+            flags, data = self._read_data_buffer(offset)
+            if not data:
+                return None
+
+            if flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_XZ:
+                data = lzma.decompress(data)
+            elif flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_LZ4:
+                data = lz4.decompress(data[8:])
+            elif flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_ZSTD:
+                data = zstd.decompress(data)
+
+            return self.decode_value(data)
+        except Exception as e:
+            self.target.log.warning(
+                "Journal DataObject could not be parsed at offset %s in %s",
+                offset,
+                getattr(self.fh, "name", None),
+            )
+            self.target.log.debug("", exc_info=e)
+            return None
+
+    def _iter_stream(self) -> Iterator[dict[str, int | str]]:
+        """Iterate over the entries of a journal file read through its file handle."""
         offset = self.header.entry_array_offset
         while offset != 0:
             self.fh.seek(offset)
@@ -420,6 +568,46 @@ class JournalFile:
                 continue
 
         yield event
+
+
+# type, size, next_entry_array_offset (skipping flags and reserved)
+_ENTRY_ARRAY_HEADER = struct.Struct("<B7xQQ")
+# size, realtime (skipping type, flags, reserved, seqnum, monotonic, boot_id and xor_hash)
+_ENTRY_HEADER = struct.Struct("<8xQ8xQ8x16x8x")
+# flags, size (skipping type and reserved)
+_OBJECT_HEADER = struct.Struct("<xB6xQ")
+_DATA_CACHE_SIZE = 65536
+
+
+class _BlockCacheStream(AlignedStream):
+    """Read a file handle in large blocks and keep the most recently used ones."""
+
+    def __init__(self, fh: BinaryIO, size: int):
+        self._fh = fh
+        self._blocks: OrderedDict[int, bytes] = OrderedDict()
+        super().__init__(size, align=JOURNAL_CACHE_BLOCK_SIZE)
+
+    def _read(self, offset: int, length: int) -> bytes:
+        result = []
+        end = offset + length
+        while offset < end:
+            block = self._blocks.get(offset)
+            if block is None:
+                self._fh.seek(offset)
+                block = self._fh.read(self.align)
+                self._blocks[offset] = block
+                if len(self._blocks) > JOURNAL_CACHE_BLOCKS:
+                    self._blocks.popitem(last=False)
+            else:
+                self._blocks.move_to_end(offset)
+
+            if not block:
+                break
+
+            result.append(block)
+            offset += self.align
+
+        return b"".join(result)
 
 
 class JournalPlugin(Plugin):
