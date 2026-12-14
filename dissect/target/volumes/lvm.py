@@ -44,28 +44,47 @@ class LvmVolumeSystem(LogicalVolumeSystem):
 
     @classmethod
     def open_all(cls, volumes: list[BinaryIO]) -> Iterator[Self]:
+        # Physical volumes are grouped by the UUID of their volume group, as volume group names don't have to be
+        # unique (e.g. disks of cloned systems)
         devices: dict[str, list[lvm.LVM2Device]] = {}
         source_disks: dict[str, dict[BinaryIO, None]] = {}
+        pv_ids: dict[str, set[str]] = {}
+        # Physical volumes without metadata, e.g. created with --pvmetadatacopies 0
+        without_metadata: list[tuple[lvm.LVM2Device, BinaryIO]] = []
+
+        def add(vg_id: str, dev: lvm.LVM2Device, vol: BinaryIO) -> None:
+            devices.setdefault(vg_id, []).append(dev)
+            disks = source_disks.setdefault(vg_id, {})
+            for disk in to_list(vol.disk if isinstance(vol, Volume) else vol):
+                disks[disk] = None
 
         for vol in volumes:
             if not cls.detect_volume(vol):
                 continue
 
             dev = lvm.LVM2Device(vol)
-            if metadata := dev.metadata:
-                vg_name = next(key for key, value in metadata.items() if isinstance(value, dict))
-                devices.setdefault(vg_name, []).append(dev)
+            if not (metadata := dev.metadata):
+                without_metadata.append((dev, vol))
+                continue
 
-                disks = source_disks.setdefault(vg_name, {})
-                for disk in to_list(vol.disk if isinstance(vol, Volume) else vol):
-                    disks[disk] = None
+            vg_name, vg = next((key, value) for key, value in metadata.items() if isinstance(value, dict))
+            vg_id = vg.get("id", vg_name)
+            pv_ids.setdefault(vg_id, set()).update(
+                pv["id"].replace("-", "") for pv in vg.get("physical_volumes", {}).values() if "id" in pv
+            )
+            add(vg_id, dev, vol)
 
-        for vg_name, pvs in devices.items():
+        # A physical volume without metadata belongs to the volume group whose metadata lists it
+        for dev, vol in without_metadata:
+            if vg_id := next((vg_id for vg_id, ids in pv_ids.items() if dev.id in ids), None):
+                add(vg_id, dev, vol)
+
+        for vg_id, pvs in devices.items():
             try:
                 yield cls(
                     [pv.fh for pv in pvs],
                     devices=pvs,
-                    disk=list(source_disks[vg_name]),
+                    disk=list(source_disks[vg_id]),
                 )
             except Exception:  # noqa: PERF203
                 continue
