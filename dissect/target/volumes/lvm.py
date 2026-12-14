@@ -51,8 +51,15 @@ class LvmVolumeSystem(LogicalVolumeSystem):
             if not cls.detect_volume(vol):
                 continue
 
-            dev = lvm.LVM2Device(vol)
-            if metadata := dev.metadata:
+            try:
+                dev = lvm.LVM2Device(vol)
+                metadata = dev.metadata
+            except Exception as e:
+                log.warning("Unable to read LVM2 physical volume %s: %s", vol, e)
+                log.debug("", exc_info=e)
+                continue
+
+            if metadata:
                 vg_name = next(key for key, value in metadata.items() if isinstance(value, dict))
                 devices.setdefault(vg_name, []).append(dev)
 
@@ -67,8 +74,9 @@ class LvmVolumeSystem(LogicalVolumeSystem):
                     devices=pvs,
                     disk=list(source_disks[vg_name]),
                 )
-            except Exception:  # noqa: PERF203
-                continue
+            except Exception as e:  # noqa: PERF203
+                log.warning("Unable to open LVM2 volume group %s: %s", vg_name, e)
+                log.debug("", exc_info=e)
 
     @staticmethod
     def _detect(fh: BinaryIO) -> bool:
