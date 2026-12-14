@@ -112,3 +112,23 @@ def test_caddy_config_commented(target_unix: Target, fs_unix: VirtualFilesystem)
     assert str(log_paths[0]) == "/var/www/log/old.log"
     assert str(log_paths[1]) == "/var/www/log/new.log"
     assert str(log_paths[2]) == "/completely/disabled/access.log"
+
+
+def test_caddy_txt_unparsable_value(target_unix: Target, fs_unix: VirtualFilesystem) -> None:
+    """A URI its field type rejects is dropped from that line's record, not the rest of the log."""
+    fs_unix.map_file_fh(
+        "var/log/caddy_access.log",
+        BytesIO(
+            b'127.0.0.1 - - [10/Oct/2000:13:55:36 -0700] "GET //[bad/ HTTP/1.1" 200 2326\n'
+            b'127.0.0.1 - - [10/Oct/2000:13:55:37 -0700] "GET /apache_pb.gif HTTP/1.1" 200 2326\n'
+        ),
+    )
+
+    target_unix.add_plugin(CaddyPlugin)
+    results = list(target_unix.caddy.access())
+
+    assert len(results) == 2
+    assert results[0].uri is None
+    assert results[0].method == "GET"
+    assert results[0].status_code == 200
+    assert results[1].uri == "/apache_pb.gif"

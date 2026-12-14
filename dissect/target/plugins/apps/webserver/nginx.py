@@ -16,6 +16,7 @@ from dissect.target.plugins.apps.webserver.webserver import (
     WebserverErrorLogRecord,
     WebserverHostRecord,
     WebserverPlugin,
+    build_log_record,
 )
 
 if TYPE_CHECKING:
@@ -246,14 +247,17 @@ class NginxPlugin(WebserverPlugin):
                 log.pop("datetime")
                 log.pop("bytes_sent")
 
-                yield WebserverAccessLogRecord(
+                record = build_log_record(
+                    WebserverAccessLogRecord,
+                    self.target,
+                    path,
                     ts=ts,
                     webserver="nginx",
                     bytes_sent=bytes_sent,
                     **log,
-                    source=path,
-                    _target=self.target,
                 )
+                if record is not None:
+                    yield record
 
     @export(record=WebserverErrorLogRecord)
     def error(self) -> Iterator[WebserverErrorLogRecord]:
@@ -289,13 +293,16 @@ class NginxPlugin(WebserverPlugin):
                 log.pop("ts")
                 log.pop("tid")
 
-                yield WebserverErrorLogRecord(
+                record = build_log_record(
+                    WebserverErrorLogRecord,
+                    self.target,
+                    path,
                     ts=ts,
                     webserver="nginx",
                     **log,
-                    source=path,
-                    _target=self.target,
                 )
+                if record is not None:
+                    yield record
 
     @export(record=WebserverHostRecord)
     def hosts(self) -> Iterator[WebserverHostRecord]:

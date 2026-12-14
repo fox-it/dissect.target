@@ -273,3 +273,27 @@ def test_nginx_host_certificate(target_unix: Target, fs_unix: VirtualFilesystem)
     assert records[0].serial_number == 21067204948278457910649605551283467908287726794
     assert records[0].serial_number_hex == "03b0afa702c33e37fffd40e0c402b2120c1284ca"
     assert records[0].issuer_dn == "C=AU,ST=Some-State,O=Internet Widgits Pty Ltd,CN=example.com"
+
+
+def test_nginx_access_unparsable_value(target_unix: Target, fs_unix: VirtualFilesystem) -> None:
+    """A value its field type rejects is dropped from that line's record, not the rest of the logs."""
+    good = '1.2.3.4 - - [01/Dec/2022:00:03:57 +0000] "GET / HTTP/1.1" 200 123 "-" "curl/7.0"\n'
+    bad = '1.2.3.4 - - [01/Dec/2022:00:03:58 +0000] "GET / HTTP/1.1" 200 123 "http://[bad" "curl/7.0"\n'
+    fs_unix.map_file_fh("var/log/nginx/access.log", BytesIO((good + bad + good).encode()))
+    fs_unix.map_file_fh("var/log/nginx/access.log.1", BytesIO(good.encode()))
+
+    target_unix.add_plugin(NginxPlugin)
+    results = list(target_unix.nginx.access())
+
+    assert len(results) == 4
+    assert {str(record.source) for record in results} == {
+        "/var/log/nginx/access.log",
+        "/var/log/nginx/access.log.1",
+    }
+
+    record = next(record for record in results if record.ts.second == 58)
+    assert record.referer is None
+    assert record.remote_ip == "1.2.3.4"
+    assert record.uri == "/"
+    assert record.status_code == 200
+    assert record.useragent == "curl/7.0"

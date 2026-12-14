@@ -18,6 +18,7 @@ from dissect.target.plugins.apps.webserver.webserver import (
     WebserverErrorLogRecord,
     WebserverHostRecord,
     WebserverPlugin,
+    build_log_record,
 )
 
 if TYPE_CHECKING:
@@ -441,7 +442,10 @@ class ApachePlugin(WebserverPlugin):
                 if logformat.timestamp and "%z" not in logformat.timestamp:
                     ts.replace(tzinfo=self.target.datetime.tzinfo)
 
-                yield WebserverAccessLogRecord(
+                record = build_log_record(
+                    WebserverAccessLogRecord,
+                    self.target,
+                    path,
                     ts=ts,
                     webserver=self.__namespace__,
                     remote_user=clean_value(log.get("remote_user")),
@@ -456,9 +460,9 @@ class ApachePlugin(WebserverPlugin):
                     referer=clean_value(log.get("referer")),
                     useragent=clean_value(log.get("useragent")),
                     response_time_ms=response_time,
-                    source=path,
-                    _target=self.target,
                 )
+                if record is not None:
+                    yield record
 
             except Exception as e:
                 self.target.log.warning("An error occured parsing Apache log file %s: %s", path, str(e))
@@ -491,7 +495,10 @@ class ApachePlugin(WebserverPlugin):
                 # Unlike with access logs, ErrorLogFormat doesn't log the offset to UTC but insteads logs in local time.
                 ts = self.target.datetime.local(datetime.strptime(log["ts"], "%a %b %d %H:%M:%S.%f %Y"))  # noqa: DTZ007
 
-                yield WebserverErrorLogRecord(
+                record = build_log_record(
+                    WebserverErrorLogRecord,
+                    self.target,
+                    path,
                     ts=ts,
                     webserver=self.__namespace__,
                     pid=log.get("pid"),
@@ -501,9 +508,9 @@ class ApachePlugin(WebserverPlugin):
                     error_source=error_source,
                     error_code=error_code,
                     message=log["message"],
-                    source=path,
-                    _target=self.target,
                 )
+                if record is not None:
+                    yield record
 
             except Exception as e:
                 self.target.log.warning("An error occured parsing Apache log file %s: %s", path, str(e))
