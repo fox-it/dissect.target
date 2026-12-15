@@ -7,6 +7,8 @@ from dissect.target.plugins.filesystem.icat import ICatPlugin
 from tests._utils import absolute_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from dissect.target.target import Target
 
 
@@ -22,3 +24,11 @@ def test_ntfs_fs(target_win: Target) -> None:
     target_win.add_plugin(ICatPlugin)
 
     assert target_win.icat(1, 0, "") is None
+
+
+def test_unsupported_fs_with_cache(target_win: Target, tmp_path: Path) -> None:
+    # an output="none" function must still return None when the file cache is configured
+    cache_dir = tmp_path / "cache"
+    target_win._config.CACHE_DIR = str(cache_dir)
+    assert target_win.icat(1, 0, "") is None
+    assert not cache_dir.exists()
