@@ -179,3 +179,22 @@ def test_skip_folder_member_if_previously_mapped() -> None:
 
     assert list(target.fs.get("/").iterdir()) == ["folder"]
     assert list(target.fs.get("/folder").iterdir()) == ["file"]
+
+
+def test_tar_hard_link(tmp_path: Path) -> None:
+    """Test that a hard link in a tar file has the content of the file it links to."""
+    tmp_path.joinpath("file").write_bytes(b"file contents")
+    tmp_path.joinpath("hard").hardlink_to(tmp_path.joinpath("file"))
+
+    path = tmp_path.joinpath("test.tar")
+    with tarfile.open(path, "w") as tf:
+        tf.add(tmp_path.joinpath("file"), "etc/file")
+        tf.add(tmp_path.joinpath("hard"), "etc/hard")
+        assert tf.getmember("etc/hard").islnk()
+
+    target = Target.open(path)
+    hard = target.fs.path("/etc/hard")
+
+    assert hard.is_file()
+    assert hard.stat().st_size == len(b"file contents")
+    assert hard.read_bytes() == b"file contents"

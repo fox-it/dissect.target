@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import stat
 import tarfile as tf
+from functools import cached_property
 from typing import TYPE_CHECKING, BinaryIO
+from weakref import WeakKeyDictionary
 
 from dissect.util.stream import BufferedStream
 
@@ -31,6 +33,25 @@ if TYPE_CHECKING:
 
 
 log = get_logger(__name__)
+
+_LINK_TARGETS: WeakKeyDictionary[tf.TarFile, dict[tf.TarInfo, tf.TarInfo]] = WeakKeyDictionary()
+
+
+def _link_targets(tar: tf.TarFile) -> dict[tf.TarInfo, tf.TarInfo]:
+    """Return the member that each hard link in the tar file refers to.
+
+    A hard link has no data of its own. It refers to the last member with that name before it in the archive.
+    """
+    if (targets := _LINK_TARGETS.get(tar)) is None:
+        targets = {}
+        members = {}
+        for member in tar.getmembers():
+            if member.islnk() and (target := members.get(fsutil.normpath(member.linkname).strip("/"))):
+                targets[member] = target
+            members[fsutil.normpath(member.name).strip("/")] = targets.get(member, member)
+        _LINK_TARGETS[tar] = targets
+
+    return targets
 
 
 class TarFilesystem(Filesystem):
@@ -88,13 +109,20 @@ class TarFilesystem(Filesystem):
 
 
 class TarFilesystemEntry(VirtualFile):
+    @cached_property
+    def _data_entry(self) -> tf.TarInfo:
+        """The member with the data of this entry, which is another member if this entry is a hard link."""
+        if self.entry.type != tf.LNKTYPE:
+            return self.entry
+        return _link_targets(self.fs.tar).get(self.entry, self.entry)
+
     def open(self) -> BinaryIO:
         """Returns file handle (file-like object)."""
         if self.is_dir():
             raise IsADirectoryError(self.path)
 
         try:
-            f = self.fs.tar.extractfile(self.entry)
+            f = self.fs.tar.extractfile(self._data_entry)
             if hasattr(f, "raw"):
                 f.size = f.raw.size
             return BufferedStream(f, size=f.size)
@@ -116,19 +144,20 @@ class TarFilesystemEntry(VirtualFile):
     def is_file(self, follow_symlinks: bool = True) -> bool:
         """Return whether this entry is a file."""
         try:
-            return self._resolve(follow_symlinks=follow_symlinks).entry.isfile()
+            entry = self._resolve(follow_symlinks=follow_symlinks)
+            return isinstance(entry, TarFilesystemEntry) and entry._data_entry.isfile()
         except FilesystemError:
             return False
 
     def is_symlink(self) -> bool:
         """Return whether this entry is a link."""
-        return self.entry.issym()
+        return self._data_entry.issym()
 
     def readlink(self) -> str:
         """Read the link if this entry is a symlink. Returns a string."""
         if not self.is_symlink():
             raise NotASymlinkError
-        return self.entry.linkname
+        return self._data_entry.linkname
 
     def readlink_ext(self) -> FilesystemEntry:
         """Read the link if this entry is a symlink. Returns a filesystem entry."""
@@ -144,13 +173,13 @@ class TarFilesystemEntry(VirtualFile):
         # mode, ino, dev, nlink, uid, gid, size, atime, mtime, ctime
         return fsutil.stat_result(
             [
-                (stat.S_IFLNK if self.entry.issym() else stat.S_IFREG) | self.entry.mode,
-                self.entry.offset,
+                (stat.S_IFLNK if self.is_symlink() else stat.S_IFREG) | self.entry.mode,
+                self._data_entry.offset,
                 id(self.fs),
                 0,
                 self.entry.uid,
                 self.entry.gid,
-                self.entry.size,
+                self._data_entry.size,
                 0,
                 self.entry.mtime,
                 0,
