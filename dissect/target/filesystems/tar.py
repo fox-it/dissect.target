@@ -32,6 +32,13 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
+FILE_TYPES = {
+    tf.SYMTYPE: stat.S_IFLNK,
+    tf.CHRTYPE: stat.S_IFCHR,
+    tf.BLKTYPE: stat.S_IFBLK,
+    tf.FIFOTYPE: stat.S_IFIFO,
+}
+
 
 class TarFilesystem(Filesystem):
     """Filesystem implementation for tar files."""
@@ -144,7 +151,7 @@ class TarFilesystemEntry(VirtualFile):
         # mode, ino, dev, nlink, uid, gid, size, atime, mtime, ctime
         return fsutil.stat_result(
             [
-                (stat.S_IFLNK if self.entry.issym() else stat.S_IFREG) | self.entry.mode,
+                FILE_TYPES.get(self.entry.type, stat.S_IFREG) | self.entry.mode,
                 self.entry.offset,
                 id(self.fs),
                 0,

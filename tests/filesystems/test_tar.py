@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import stat
 import tarfile
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,8 @@ from dissect.target.exceptions import IsADirectoryError, NotADirectoryError
 from dissect.target.filesystems.tar import TarFilesystem, TarFilesystemEntry
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pytest_benchmark.fixture import BenchmarkFixture
 
 
@@ -298,3 +301,32 @@ def test_skip_folder_member_if_previously_mapped() -> None:
 
     # Make sure the /folder/file entry is mapped.
     assert list(fs.get("/folder").iterdir()) == ["file"]
+
+
+def _add(tf: tarfile.TarFile, name: str, type: bytes, linkname: str = "") -> None:
+    info = tf.tarinfo(name)
+    info.type = type
+    info.linkname = linkname
+    info.mode = 0o644
+    tf.addfile(info)
+
+
+@pytest.mark.parametrize(
+    ("type", "is_type"),
+    [
+        pytest.param(tarfile.CHRTYPE, stat.S_ISCHR, id="character-device"),
+        pytest.param(tarfile.BLKTYPE, stat.S_ISBLK, id="block-device"),
+        pytest.param(tarfile.FIFOTYPE, stat.S_ISFIFO, id="fifo"),
+    ],
+)
+def test_tar_special_file(type: bytes, is_type: Callable[[int], bool]) -> None:
+    """Test that device nodes and pipes have their own file type."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        _add(tf, "special", type)
+    buf.seek(0)
+    entry = TarFilesystem(buf).get("special")
+
+    assert is_type(entry.lstat().st_mode)
+    assert stat.S_IMODE(entry.lstat().st_mode) == 0o644
+    assert not entry.is_file()
