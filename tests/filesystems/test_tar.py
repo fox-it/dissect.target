@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import stat
 import tarfile
 from typing import TYPE_CHECKING
 
@@ -298,3 +299,78 @@ def test_skip_folder_member_if_previously_mapped() -> None:
 
     # Make sure the /folder/file entry is mapped.
     assert list(fs.get("/folder").iterdir()) == ["file"]
+
+
+def _add(tf: tarfile.TarFile, name: str, type: bytes, linkname: str = "") -> None:
+    info = tf.tarinfo(name)
+    info.type = type
+    info.linkname = linkname
+    info.mode = 0o644
+    tf.addfile(info)
+
+
+@pytest.fixture
+def tar_hard_links() -> io.BytesIO:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        _mkfile(tf, "./base/file", b"file contents")
+        _add(tf, "./base/hard", tarfile.LNKTYPE, "./base/file")
+        _add(tf, "./base/hard_to_hard", tarfile.LNKTYPE, "./base/hard")
+        _add(tf, "./base/hard_missing", tarfile.LNKTYPE, "./base/nope")
+        _add(tf, "./base/hard_to_self", tarfile.LNKTYPE, "./base/hard_to_self")
+        _mksym(tf, "./base/sym", "hard")
+        _add(tf, "./base/hard_to_sym", tarfile.LNKTYPE, "./base/sym")
+    buf.seek(0)
+    return buf
+
+
+@pytest.mark.parametrize("base", [None, "base/"])
+@pytest.mark.parametrize("name", ["hard", "hard_to_hard", "sym", "hard_to_sym"])
+def test_tar_hard_link(name: str, base: str | None, tar_hard_links: io.BytesIO) -> None:
+    """Test that a hard link is a file with the size, inode and content of the file it links to."""
+    fs = TarFilesystem(tar_hard_links, base)
+    prefix = "" if base else "base/"
+    original = fs.get(f"{prefix}file")
+    entry = fs.get(f"{prefix}{name}")
+
+    assert entry.is_file()
+    assert entry.stat().st_size == len(b"file contents")
+    assert entry.stat().st_ino == original.stat().st_ino
+    assert stat.S_ISREG(entry.stat().st_mode)
+    assert entry.open().read() == b"file contents"
+
+
+def test_tar_hard_link_to_symlink(tar_hard_links: io.BytesIO) -> None:
+    """Test that a hard link to a symlink is a symlink."""
+    entry = TarFilesystem(tar_hard_links).get("base/hard_to_sym")
+
+    assert entry.is_symlink()
+    assert entry.readlink() == "hard"
+    assert stat.S_ISLNK(entry.lstat().st_mode)
+
+
+@pytest.mark.parametrize("name", ["hard_missing", "hard_to_self"])
+def test_tar_hard_link_missing_file(name: str, tar_hard_links: io.BytesIO) -> None:
+    """Test that a hard link to a file that is not in the archive can be listed, but not opened."""
+    entry = TarFilesystem(tar_hard_links).get(f"base/{name}")
+
+    assert entry.lstat().st_size == 0
+    with pytest.raises(FileNotFoundError):
+        entry.open()
+
+
+def test_tar_hard_link_updated_file() -> None:
+    """Test that a hard link refers to the last version of the file before it in the archive."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        _mkfile(tf, "file", b"one")
+        _add(tf, "hard_one", tarfile.LNKTYPE, "file")
+        _mkfile(tf, "file", b"second")
+        _add(tf, "hard_two", tarfile.LNKTYPE, "file")
+    buf.seek(0)
+    fs = TarFilesystem(buf)
+
+    assert fs.get("hard_one").stat().st_size == len(b"one")
+    assert fs.get("hard_one").open().read() == b"one"
+    assert fs.get("hard_two").stat().st_size == len(b"second")
+    assert fs.get("hard_two").open().read() == b"second"
