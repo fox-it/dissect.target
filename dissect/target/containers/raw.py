@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from dissect.util.stream import AlignedStream, BufferedStream
 
 from dissect.target.container import Container
+from dissect.target.helpers.imagefile import open_image
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,7 +17,7 @@ class RawContainer(Container):
 
     def __init__(self, fh: BinaryIO | Path, *args, **kwargs):
         if not hasattr(fh, "read"):
-            fh = fh.open("rb")
+            fh = open_image(fh)
 
         if not hasattr(fh, "size"):
             fh.seek(0, io.SEEK_END)

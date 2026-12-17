@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from dissect.hypervisor import vhd
 
 from dissect.target.container import Container
+from dissect.target.helpers.imagefile import open_image
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -17,8 +18,9 @@ class VhdContainer(Container):
     def __init__(self, fh: BinaryIO | Path, *args, **kwargs):
         f = fh
         if not hasattr(fh, "read"):
-            f = fh.open("rb")
+            f = open_image(fh)
         self.vhd = vhd.VHD(f)
+        self._opened = [] if f is fh else [f]
 
         super().__init__(fh, self.vhd.size, *args, **kwargs)
 
@@ -44,4 +46,5 @@ class VhdContainer(Container):
         return self.vhd.tell()
 
     def close(self) -> None:
-        pass
+        for fh in self._opened:
+            fh.close()

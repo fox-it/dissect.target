@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from dissect.hypervisor import vhdx
 
 from dissect.target.container import Container
+from dissect.target.helpers.imagefile import small_reads
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,6 +17,15 @@ class VhdxContainer(Container):
 
     def __init__(self, fh: BinaryIO | Path, *args, **kwargs):
         self.vhdx = vhdx.VHDX(fh)
+
+        # Read the files that were opened for a path in small blocks, also those of parent disks
+        self._opened = []
+        disk = self.vhdx if not hasattr(fh, "read") else self.vhdx.parent
+        while disk:
+            disk.fh = small_reads(disk.fh)
+            self._opened.append(disk.fh)
+            disk = disk.parent
+
         super().__init__(fh, self.vhdx.size, *args, **kwargs)
 
     @staticmethod
@@ -36,4 +46,5 @@ class VhdxContainer(Container):
         return self.vhdx.tell()
 
     def close(self) -> None:
-        pass
+        for fh in self._opened:
+            fh.close()
