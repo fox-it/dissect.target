@@ -100,3 +100,61 @@ def test_windows_usb(target_win_users: Target, hive_hklm: VirtualHive, hive_hku:
     assert results[0].mounts == ["E:", "\\??\\Volume{4be8862a-4b47-11ef-9a61-70d823df2914}"]
     assert results[0].users == ["John"]
     assert results[0].source == "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USBSTOR"
+
+
+@pytest.mark.parametrize(
+    ("missing", "first_install", "first_insert"),
+    [
+        pytest.param(None, dt("2011-03-04 10:11:12+00:00"), dt("2011-03-04 10:11:13+00:00"), id="complete"),
+        pytest.param("00000064", None, dt("2011-03-04 10:11:13+00:00"), id="no-first-install-data"),
+        pytest.param("00000065", dt("2011-03-04 10:11:12+00:00"), None, id="no-first-insert-data"),
+    ],
+)
+def test_windows_usb_data_subkey(
+    target_win_users: Target,
+    hive_hklm: VirtualHive,
+    missing: str | None,
+    first_install: dt | None,
+    first_insert: dt | None,
+) -> None:
+    """Test if we parse timestamps stored in a ``Data`` value of a ``00000000`` subkey (Windows 7).
+
+    A ``00000000`` subkey without a ``Data`` value only leaves its own timestamp empty.
+    """
+    usbstor_name = "SYSTEM\\ControlSet001\\Enum\\USBSTOR\\Disk&Ven_Example&Prod_Flash_Disk&Rev_1.00"
+    usbstor_key = VirtualKey(hive_hklm, usbstor_name)
+
+    serial_name = "0123456789ABCDEF&0"
+    serial_key = VirtualKey(hive_hklm, serial_name)
+    serial_key.add_value("FriendlyName", VirtualValue(hive_hklm, "FriendlyName", "Example Flash Disk USB Device"))
+
+    properties_key = VirtualKey(hive_hklm, "Properties")
+    guid_key = VirtualKey(hive_hklm, "{83da6326-97a6-4088-9453-a1923f573b29}")
+
+    for name, data in (
+        ("00000064", b"\x00`\x08}T\xda\xcb\x01"),
+        ("00000065", b"\x80\xf6\xa0}T\xda\xcb\x01"),
+    ):
+        data_key = VirtualKey(hive_hklm, "00000000")
+        if name != missing:
+            data_key.add_value("Data", VirtualValue(hive_hklm, "Data", data))
+
+        property_key = VirtualKey(hive_hklm, name)
+        property_key.add_subkey("00000000", data_key)
+        guid_key.add_subkey(name, property_key)
+
+    properties_key.add_subkey("{83da6326-97a6-4088-9453-a1923f573b29}", guid_key)
+    serial_key.add_subkey("Properties", properties_key)
+    usbstor_key.add_subkey(serial_name, serial_key)
+    hive_hklm.map_key(usbstor_name, usbstor_key)
+
+    target_win_users.add_plugin(UsbPlugin)
+
+    results = list(target_win_users.usb())
+
+    assert len(results) == 1
+    assert results[0].serial == "0123456789ABCDEF&0"
+    assert results[0].first_install == first_install
+    assert results[0].first_insert == first_insert
+    assert results[0].last_insert is None
+    assert results[0].last_removal is None
