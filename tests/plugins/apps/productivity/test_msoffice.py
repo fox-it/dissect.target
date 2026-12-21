@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from dissect.target.exceptions import UnsupportedPluginError
 from dissect.target.helpers import fsutil
 from dissect.target.helpers.regutil import VirtualKey
 from dissect.target.plugins.apps.productivity.msoffice import MSOffice
@@ -14,6 +15,13 @@ if TYPE_CHECKING:
     from dissect.target.filesystem import VirtualFilesystem
     from dissect.target.helpers.regutil import VirtualHive
     from dissect.target.target import Target
+
+
+def test_missing_office_key(target_win: Target) -> None:
+    with pytest.raises(UnsupportedPluginError) as exc:
+        MSOffice(target_win).check_compatible()
+
+    assert str(exc.value) == f"Registry key not found: {MSOffice.OFFICE_KEY}"
 
 
 def test_office_startup_default_machine(
