@@ -51,6 +51,35 @@ def get_target_logger(target: Target) -> TargetLogAdapter:
     return TargetLogAdapter(log, {"target": target})
 
 
+def _format_chain(e: BaseException | None) -> str:
+    """Format an exception and the exceptions that caused it as a single line, outermost first.
+
+    Builtin exceptions are prefixed with their type name, as their message alone is rarely descriptive.
+    Messages that are empty or already part of the formatted text are skipped.
+
+    Args:
+        e: The exception to format.
+
+    Returns:
+        The messages of the exception chain, joined by ``": "``.
+    """
+    parts: list[str] = []
+    text = ""
+
+    while e is not None:
+        message = str(e)
+        if type(e).__module__ == "builtins":
+            message = f"{type(e).__name__}: {message}" if message else type(e).__name__
+
+        if message and message not in text:
+            parts.append(message)
+            text = ": ".join(parts)
+
+        e = e.__cause__
+
+    return text
+
+
 class Target:
     """The class that represents the target that you are talking to.
 
@@ -345,6 +374,8 @@ class Target:
         def _open_all(
             spec: str | Path, include_children: bool = False, recursive: bool = False, *, apply: bool = True
         ) -> Iterator[Target]:
+            nonlocal found_loader
+
             # If the path is a URI-like string, separate the path component
             adjusted_path, parsed_path = parse_path_uri(spec)
             # We always need a path to work with, so convert the spec into one if it's not one already
@@ -353,6 +384,10 @@ class Target:
             if parsed_path is not None and (loader_cls := loader.find_loader_by_scheme(parsed_path.scheme)):
                 # If we find a loader by URI scheme, use the adjusted path (path component of the URI)
                 found_path = adjusted_path
+            elif parsed_path is not None and not path.exists():
+                # A URI with a scheme we have no loader for, that is not a local path either
+                get_target_logger(spec).error("Unknown scheme '%s' in %s", parsed_path.scheme, spec)
+                return
             elif loader_cls := loader.find_loader(path, fallbacks=[loader.DirLoader, loader.RawLoader]):
                 # Otherwise try to find a loader for the "raw" path
                 # If we succeed, upgrade the "spec" to the path
@@ -362,6 +397,8 @@ class Target:
             else:
                 # Couldn't find a loader
                 return
+
+            found_loader = True
 
             get_target_logger(spec).debug("Attempting to use loader: %s", loader_cls)
             # See if the loader provides any additional paths to load
@@ -389,7 +426,7 @@ class Target:
                     ldr = loader_cls(load_path, parsed_path=load_parsed_path)
                 except Exception as e:
                     message = "%s" if isinstance(e, TargetPathNotFoundError) else "Failed to initiate loader: %s"
-                    get_target_logger(load_spec).error(message, e)
+                    get_target_logger(load_spec).error(message, _format_chain(e))
                     get_target_logger(load_spec).debug("", exc_info=e)
                     continue
 
@@ -402,7 +439,10 @@ class Target:
                     # The apply parameter will then be used on the children
                     target = cls._load(load_spec, ldr, apply=include_children or apply)
                 except Exception as e:
-                    get_target_logger(load_spec).error("Failed to load target with loader %s", ldr)
+                    # Skip the wrapper exception of _load, the cause tells why it failed
+                    get_target_logger(load_spec).error(
+                        "Failed to load target with loader %s: %s", ldr, _format_chain(e.__cause__ or e)
+                    )
                     get_target_logger(load_spec).debug("", exc_info=e)
                     continue
                 else:
@@ -415,6 +455,7 @@ class Target:
                         get_target_logger(load_spec).error("Failed to load child target from %s", target, exc_info=e)
 
         at_least_one_loaded = False
+        found_loader = False
 
         if isinstance(paths, (str, Path)):
             paths = [paths]
@@ -451,6 +492,8 @@ class Target:
                             yield target
 
         if not at_least_one_loaded:
+            if found_loader:
+                raise TargetError(f"Failed to load any of the targets: {paths}")
             raise TargetError(f"Failed to find any loader for targets: {paths}")
 
     @classmethod

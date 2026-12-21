@@ -174,7 +174,7 @@ def test_open_error_names_missing_files(tmp_path: Path, caplog: pytest.LogCaptur
         TibxLoader(path)
 
     # Opening every backup logs why the archive does not load, before it gives up
-    with caplog.at_level(logging.ERROR), pytest.raises(TargetError, match="Failed to find any loader"):
+    with caplog.at_level(logging.ERROR), pytest.raises(TargetError, match="Failed to load any of the targets"):
         list(Target.open_all([_uri(path, "recovery-point=all")]))
     assert "missing the first file of this archive, Split.tibx" in caplog.text
 
