@@ -6,11 +6,10 @@ from unittest.mock import patch
 import pytest
 from flow.record.fieldtypes import datetime as dt
 
-from dissect.target.helpers.regutil import VirtualKey, VirtualValue
-from dissect.target.plugins.os.windows.regf.usb import UsbPlugin
+from dissect.target.helpers.regutil import VirtualHive, VirtualKey, VirtualValue
+from dissect.target.plugins.os.windows.regf.usb import UsbPlugin, unpack_timestamps
 
 if TYPE_CHECKING:
-    from dissect.target.helpers.regutil import VirtualHive
     from dissect.target.target import Target
 
 
@@ -100,3 +99,25 @@ def test_windows_usb(target_win_users: Target, hive_hklm: VirtualHive, hive_hku:
     assert results[0].mounts == ["E:", "\\??\\Volume{4be8862a-4b47-11ef-9a61-70d823df2914}"]
     assert results[0].users == ["John"]
     assert results[0].source == "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USBSTOR"
+
+
+def test_unpack_timestamps_windows_7_layout() -> None:
+    """Test that ``unpack_timestamps`` reads the Windows 7 registry layout, where the timestamp is the
+    ``Data`` value of a ``00000000`` subkey instead of the ``(Default)`` value of the property key itself
+    (see https://github.com/fox-it/dissect.target/issues/1998).
+    """
+    hive = VirtualHive()
+
+    properties_key = VirtualKey(hive, "Properties")
+    guid_key = VirtualKey(hive, "{83da6326-97a6-4088-9453-a1923f573b29}")
+
+    key_0064 = VirtualKey(hive, "00000064")
+    nested_key = VirtualKey(hive, "00000000")
+    nested_key.add_value("Data", VirtualValue(hive, "Data", b"\xea\x05+$T\xdf\xda\x01"))
+    key_0064.add_subkey("00000000", nested_key)
+    guid_key.add_subkey("00000064", key_0064)
+    properties_key.add_subkey("{83da6326-97a6-4088-9453-a1923f573b29}", guid_key)
+
+    timestamps = unpack_timestamps(properties_key)
+
+    assert timestamps["first_install"] == dt("2024-07-26 12:05:43.789719+00:00")
