@@ -809,6 +809,21 @@ def test_format_chain() -> None:
     outer.__cause__ = ContainerError("unsupported sector size")
     assert _format_chain(outer) == "Failed to map disk: unsupported sector size"
 
+    # Non-builtin exceptions with an empty message fall back to their type name
+    class CustomEmptyError(Exception):
+        pass
+
+    assert _format_chain(CustomEmptyError()) == "CustomEmptyError"
+    assert _format_chain(ContainerError("")) == "ContainerError"
+
+    # Multiline messages are flattened to a single line
+    assert _format_chain(ContainerError("line 1\n  line 2")) == "line 1 line 2"
+
+    # Cyclic exception chains terminate cleanly
+    cyclic = ContainerError("Cyclic failure")
+    cyclic.__cause__ = cyclic
+    assert _format_chain(cyclic) == "Cyclic failure"
+
 
 def test_open_all_loader_init_failure(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Test that the reason a loader failed to initiate is logged without needing debug logging."""

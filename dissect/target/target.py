@@ -55,7 +55,8 @@ def _format_chain(e: BaseException | None) -> str:
     """Format an exception and the exceptions that caused it as a single line, outermost first.
 
     Builtin exceptions are prefixed with their type name, as their message alone is rarely descriptive.
-    Messages that are empty or already part of the formatted text are skipped.
+    Exceptions with an empty message fall back to their type name. Messages already part of the
+    formatted text are skipped.
 
     Args:
         e: The exception to format.
@@ -65,13 +66,18 @@ def _format_chain(e: BaseException | None) -> str:
     """
     parts: list[str] = []
     text = ""
+    seen: set[int] = set()
 
-    while e is not None:
-        message = str(e)
-        if type(e).__module__ == "builtins":
-            message = f"{type(e).__name__}: {message}" if message else type(e).__name__
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        name = type(e).__name__
+        message = " ".join(str(e).split())
+        if not message:
+            message = name
+        elif type(e).__module__ == "builtins":
+            message = f"{name}: {message}"
 
-        if message and message not in text:
+        if message not in text:
             parts.append(message)
             text = ": ".join(parts)
 
