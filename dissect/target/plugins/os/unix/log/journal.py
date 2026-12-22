@@ -285,7 +285,7 @@ def get_optional(value: str, to_type: Callable) -> Any | None:
         return to_type(value)
 
     except ValueError as e:
-        log.error("Unable to cast '%s' to %s", value, to_type)  # noqa: TRY400
+        log.error("Unable to cast %r to %s", value, to_type)  # noqa: TRY400
         log.debug("", exc_info=e)
         return None
 
