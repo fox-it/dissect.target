@@ -175,7 +175,7 @@ class MSOffice(Plugin):
 
     def check_compatible(self) -> None:
         if not self.target.has_function("registry") or not list(self.target.registry.keys(f"HKLM\\{self.OFFICE_KEY}")):
-            raise UnsupportedPluginError("Registry key not found: %s", self.OFFICE_KEY)
+            raise UnsupportedPluginError(f"Registry key not found: {self.OFFICE_KEY}")
 
     @export(record=OfficeWebAddinRecord)
     def web(self) -> Iterator[OfficeWebAddinRecord]:

@@ -49,7 +49,7 @@ class LSAPlugin(Plugin):
             raise UnsupportedPluginError("Missing pycryptodome dependency")
 
         if not self.target.has_function("registry") or not list(self.target.registry.keys(self.SYSTEM_KEY)):
-            raise UnsupportedPluginError("Registry key not found: %s", self.SYSTEM_KEY)
+            raise UnsupportedPluginError(f"Registry key not found: {self.SYSTEM_KEY}")
 
     @cached_property
     @internal
