@@ -13,7 +13,7 @@ import pytest
 
 from dissect.target import loader
 from dissect.target.containers.raw import RawContainer
-from dissect.target.exceptions import FilesystemError, TargetError
+from dissect.target.exceptions import ContainerError, FilesystemError, TargetError
 from dissect.target.filesystem import VirtualFilesystem
 from dissect.target.filesystems.dir import DirectoryFilesystem
 from dissect.target.helpers.fsutil import TargetPath
@@ -21,7 +21,7 @@ from dissect.target.helpers.record import ChildTargetRecord
 from dissect.target.loaders.dir import DirLoader
 from dissect.target.loaders.raw import RawLoader
 from dissect.target.loaders.vbox import VBoxLoader
-from dissect.target.target import Event, Target, TargetLogAdapter, log
+from dissect.target.target import Event, Target, TargetLogAdapter, _format_chain, log
 from tests._utils import absolute_path
 
 if TYPE_CHECKING:
@@ -775,21 +775,112 @@ def test_exception_invalid_path() -> None:
 
     with pytest.raises(
         TargetError,
-        match=r"Failed to find any loader for targets: \['smb://invalid'\]",
+        match=r"Failed to load any of the targets: \['smb://invalid'\]",
     ):
         next(Target.open_all("smb://invalid"))
 
-    # If no loader was found (eg. a loader was found but crashed),
-    # but the given path does exist, throw a sensible error message.
+    # If a loader was found but crashed, and the given path does exist, throw a sensible error message.
     with (  # noqa: PT012
         pytest.raises(
             TargetError,
-            match=r"Failed to find any loader for targets:",
+            match=r"Failed to load any of the targets:",
         ),
         patch("dissect.target.loaders.tar.TarLoader.map") as map,
     ):
         map.side_effect = Exception
         next(Target.open_all(str(absolute_path("_data/loaders/tar/test-archive.tar"))))
+
+
+def test_format_chain() -> None:
+    """Test that an exception and its causes are formatted as a single line, outermost first."""
+    assert _format_chain(None) == ""
+    assert _format_chain(EOFError()) == "EOFError"
+    assert _format_chain(ValueError("Invalid header")) == "ValueError: Invalid header"
+    assert _format_chain(ContainerError("Failed to open container")) == "Failed to open container"
+
+    middle = ValueError("Invalid header")
+    middle.__cause__ = EOFError()
+    outer = ContainerError("Failed to open container")
+    outer.__cause__ = middle
+    assert _format_chain(outer) == "Failed to open container: ValueError: Invalid header: EOFError"
+
+    # A message that is already part of the text is not repeated
+    outer = TargetError("Failed to map disk: unsupported sector size")
+    outer.__cause__ = ContainerError("unsupported sector size")
+    assert _format_chain(outer) == "Failed to map disk: unsupported sector size"
+
+    # Non-builtin exceptions with an empty message fall back to their type name
+    class CustomEmptyError(Exception):
+        pass
+
+    assert _format_chain(CustomEmptyError()) == "CustomEmptyError"
+    assert _format_chain(ContainerError("")) == "ContainerError"
+
+    # Multiline messages are flattened to a single line
+    assert _format_chain(ContainerError("line 1\n  line 2")) == "line 1 line 2"
+
+    # Cyclic exception chains terminate cleanly
+    cyclic = ContainerError("Cyclic failure")
+    cyclic.__cause__ = cyclic
+    assert _format_chain(cyclic) == "Cyclic failure"
+
+
+def test_open_all_loader_init_failure(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Test that the reason a loader failed to initiate is logged without needing debug logging."""
+    path = tmp_path / "disk.img"
+    path.touch()
+
+    with (
+        caplog.at_level(logging.ERROR, log.name),
+        patch.object(RawLoader, "__init__", side_effect=EOFError()),
+        pytest.raises(TargetError, match=r"Failed to load any of the targets:"),
+    ):
+        list(Target.open_all(path))
+
+    assert "Failed to initiate loader: EOFError" in caplog.text
+
+
+def test_open_all_load_failure(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Test that the reason a target failed to load is logged without needing debug logging."""
+    path = tmp_path / "disk.img"
+    path.touch()
+
+    error = ContainerError("Failed to open container")
+    error.__cause__ = ValueError("Invalid header")
+
+    with (
+        caplog.at_level(logging.ERROR, log.name),
+        patch.object(RawLoader, "map", side_effect=error),
+        pytest.raises(TargetError, match=r"Failed to load any of the targets:"),
+    ):
+        list(Target.open_all(path))
+
+    # The ``TargetError`` that ``Target._load`` wraps the failure in is skipped, it says nothing about the cause
+    assert (
+        f"Failed to load target with loader {RawLoader(path)!r}: Failed to open container: ValueError: Invalid header"
+        in caplog.text
+    )
+    assert "Failed to load target:" not in caplog.text
+
+
+def test_open_all_no_loader(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Test that not finding any loader is distinguished from a loader that was found but failed."""
+    path = tmp_path / "unknown-dir"
+    path.joinpath("nested").mkdir(parents=True)
+    path.joinpath("nested/file").touch()
+
+    with pytest.raises(TargetError, match=r"Failed to find any loader for targets:"):
+        list(Target.open_all(path))
+
+    # A URI with an unknown scheme is reported as such, instead of being attempted as a raw local path
+    with (
+        caplog.at_level(logging.ERROR, log.name),
+        pytest.raises(TargetError, match=r"Failed to find any loader for targets: \['foo://bar'\]"),
+    ):
+        list(Target.open_all("foo://bar"))
+
+    assert "Unknown scheme 'foo' in foo://bar" in caplog.text
+    assert "Failed to load target with loader" not in caplog.text
 
 
 def test_list_children() -> None:
