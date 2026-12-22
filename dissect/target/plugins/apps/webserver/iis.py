@@ -239,8 +239,10 @@ def parse_w3c_format_log(target: Target, path: Path) -> Iterator[TargetRecordDes
             continue
         elif line.startswith("#"):
             continue
-
-        values = line.split()
+        # The MS docs says, "Properties are separated by spaces."
+        # But the W3C spec says, "Fields are separated by whitespace;
+        # the use of tab characters for this purpose is encouraged."
+        values = re.split("[ \t]+", line)
 
         if len(values) != len(fields):
             target.log.warning("Log values do not match fields defined, skipping: %r", line)

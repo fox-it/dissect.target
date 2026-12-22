@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import TYPE_CHECKING
 
 import pytest
+from flow.record.fieldtypes import datetime as dt
 
 from dissect.target.plugins.apps.webserver import iis
 from dissect.target.target import Target
@@ -102,7 +102,6 @@ def test_iis_nonutf8(target_win_tzinfo: Target, tmp_path: Path, stream: bytes, m
 
 
 def test_iis_access_iis_format(target_win_tzinfo: Target, fs_win: VirtualFilesystem) -> None:
-    tz = timezone(timedelta(hours=-5))
     config_path = absolute_path("_data/plugins/apps/webserver/iis/iis-applicationHost-iis.config")
     data_dir = absolute_path("_data/plugins/apps/webserver/iis/iis-logs-iis")
 
@@ -115,7 +114,7 @@ def test_iis_access_iis_format(target_win_tzinfo: Target, fs_win: VirtualFilesys
     assert len(results) == 10
 
     record = results[0]
-    assert record.ts == datetime(2021, 10, 1, 7, 19, 8, tzinfo=tz)
+    assert record.ts == dt("2021-10-01 07:19:08-05:00")
     assert record.remote_ip == "127.0.0.1"
     assert record.remote_user is None
     assert record.method == "GET"
@@ -142,7 +141,7 @@ def test_iis_access_w3c_format(target_win: Target, fs_win: VirtualFilesystem) ->
 
     # W3C format type 1: does not have HTTP version or bytes_sent.
     w3c_record_1 = results[0]
-    assert w3c_record_1.ts == datetime(2021, 10, 1, 17, 12, 0, tzinfo=timezone.utc)
+    assert w3c_record_1.ts == dt("2021-10-01 17:12:00+00:00")
     assert w3c_record_1.remote_ip == "127.0.0.1"
     assert w3c_record_1.remote_user is None
     assert w3c_record_1.method == "GET"
@@ -159,7 +158,7 @@ def test_iis_access_w3c_format(target_win: Target, fs_win: VirtualFilesystem) ->
 
     # W3C format type 2: contains HTTP version
     w3c_record_2 = results[6]
-    assert w3c_record_2.ts == datetime(2021, 10, 1, 17, 34, 48, tzinfo=timezone.utc)
+    assert w3c_record_2.ts == dt("2021-10-01 17:34:48+00:00")
     assert w3c_record_2.remote_ip == "::1"
     assert w3c_record_2.remote_user is None
     assert w3c_record_2.method == "GET"
@@ -176,7 +175,7 @@ def test_iis_access_w3c_format(target_win: Target, fs_win: VirtualFilesystem) ->
 
     # W3C format type 3
     w3c_record_3 = results[11]
-    assert w3c_record_3.ts == datetime(2021, 10, 1, 18, 2, 47, tzinfo=timezone.utc)
+    assert w3c_record_3.ts == dt("2021-10-01 18:02:47+00:00")
     assert w3c_record_3.remote_ip == "::1"
     assert w3c_record_3.remote_user is None
     assert w3c_record_3.method == "GET"
@@ -249,3 +248,23 @@ def test_iis_direct_mode() -> None:
     records = list(target.iis.logs())
 
     assert len(records) == 10
+
+
+def test_iis_direct_mode_lsep() -> None:
+    """Test IIS logs with LSEP (\x2028) in URI."""
+    data_path = absolute_path("_data/plugins/apps/webserver/iis/iis-lsep-in-path/w3svc1/u_ex20261209.log")
+
+    target = Target.open_direct([data_path])
+    records = list(target.iis.access())
+
+    assert len(records) == 2
+    assert records[0].ts == dt("2026-12-09 23:59:38+00:00")
+    assert records[0].remote_ip == "10.10.1.28"
+    assert records[0].remote_user is None
+    assert records[0].method == "GET"
+    assert " " in records[0].uri  # noqa: RUF001
+    assert records[0].uri.startswith("/:”,1) ")  # noqa: RUF001
+    assert records[0].protocol is None
+    assert records[0].status_code == 404
+    assert records[0].bytes_sent == 2162
+    assert records[0].referer is None
