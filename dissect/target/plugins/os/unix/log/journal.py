@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import lzma
 import sys
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from dissect.cstruct import cstruct
 from dissect.util import ts
 from dissect.util.compression import lz4
+from flow.record import fieldtypes
 
 from dissect.target.exceptions import UnsupportedPluginError
 from dissect.target.helpers.logging import get_logger
@@ -180,7 +183,11 @@ struct ObjectHeader {
 };
 
 
-// The first four members are copied from ObjectHeader, so that the size can be used as the length of payload
+// The objects below don't include the variable length data that follows them, such as the payload of a DATA object.
+// That data is read separately, as reading it at once could allocate a lot of memory if the size of the object is corrupt.
+
+// The first four members are copied from ObjectHeader, so that the size can be used as the length of payload.
+// The type is read before the object, to check that it is a DATA object.
 struct DataObject {
     // ObjectType  type;
     ObjectFlag  flags;
@@ -191,8 +198,8 @@ struct DataObject {
     le64_t      next_field_offset;
     le64_t      entry_offset;
     le64_t      entry_array_offset;
-    le64_t      n_entries;
-    char        payload[size - 64];                       // Data objects carry actual field data in the payload[] array.
+    le64_t      n_entries;                                // The number of entries that refer to this object
+    // char     payload[size - 64];                       // Data objects carry actual field data in the payload[] array.
 };
 
 // If the HEADER_INCOMPATIBLE_COMPACT flag is set, two extra fields are stored to allow immediate access
@@ -207,22 +214,15 @@ struct DataObject_Compact {
     le64_t      next_field_offset;
     le64_t      entry_offset;
     le64_t      entry_array_offset;
-    le64_t      n_entries;
+    le64_t      n_entries;                                // The number of entries that refer to this object
     le32_t      tail_entry_array_offset;
     le32_t      tail_entry_array_n_entries;
-    char        payload[size - 72];                       // Data objects carry actual field data in the payload[] array.
+    // char     payload[size - 72];                       // Data objects carry actual field data in the payload[] array.
 };
 
-struct EntryItem {
-    le64_t object_offset;
-    le64_t hash;
-};
-
-struct EntryItem_Compact {
-    le32_t object_offset;
-};
-
-// The first four members are copied from ObjectHeader, so that the size can be used as the length of items
+// The first four members are copied from ObjectHeader, so that the size can be used as the length of items.
+// If the HEADER_INCOMPATIBLE_COMPACT flag is set, DATA object offsets are stored as 32-bit integers instead of 64bit
+// and the unused hash field per data object is not stored anymore.
 struct EntryObject {
     ObjectType  type;
     uint8_t     flags;
@@ -233,45 +233,30 @@ struct EntryObject {
     le64_t      monotonic;
     sd_id128_t  boot_id;
     le64_t      xor_hash;
-    EntryItem   items[(size - 64) / 16];                  // The size minus the previous members divided by the size of the items
+    // struct { le64_t object_offset; le64_t hash; }  items[(size - 64) / 16];
+    // struct { le32_t object_offset; }               items[(size - 64) / 4];   // HEADER_INCOMPATIBLE_COMPACT
 };
 
-// If the HEADER_INCOMPATIBLE_COMPACT flag is set, DATA object offsets are stored as 32-bit integers instead of 64bit
-// and the unused hash field per data object is not stored anymore.
-struct EntryObject_Compact {
-    ObjectType  type;
-    uint8_t     flags;
-    uint8_t     reserved[6];
-    le64_t      size;
-    le64_t      seqnum;
-    le64_t      realtime;
-    le64_t      monotonic;
-    sd_id128_t  boot_id;
-    le64_t      xor_hash;
-    EntryItem_Compact   items[(size - 64) / 4];
-};
-
-// The first four members are copied from from ObjectHeader, so that the size can be used as the length of entry_object_offsets
+// The first four members are copied from ObjectHeader, so that the size can be used as the length of
+// entry_object_offsets. The type is read before the object, to check that it is an ENTRY_ARRAY object.
 struct EntryArrayObject {
     // ObjectType  type;
     uint8_t     flags;
     uint8_t     reserved[6];
     le64_t      size;
     le64_t      next_entry_array_offset;
-    le64_t      entry_object_offsets[(size - 24) / 8];    // The size minus the previous members divided by the size of the offset
-};
-
-struct EntryArrayObject_Compact {
-    // ObjectType  type;
-    uint8_t     flags;
-    uint8_t     reserved[6];
-    le64_t      size;
-    le64_t      next_entry_array_offset;
-    le32_t      entry_object_offsets[(size - 24) / 4];
+    // le64_t   entry_object_offsets[(size - 24) / 8];
+    // le32_t   entry_object_offsets[(size - 24) / 4];                              // HEADER_INCOMPATIBLE_COMPACT
 };
 """  # noqa: E501
 
 c_journal = cstruct().load(journal_def)
+
+# Objects are small and mostly stored in the order in which we read them, so buffering prevents a lot of small reads
+JOURNAL_BUFFER_SIZE = 128 * 1024
+
+# Upper bound for the number of data objects to remember for a single journal file
+MAX_CACHED_DATA_OBJECTS = 4096
 
 
 class JournalMessagePriority(IntEnumMissing):
@@ -300,14 +285,14 @@ def get_optional(value: str, to_type: Callable) -> Any | None:
         return to_type(value)
 
     except ValueError as e:
-        log.error("Unable to cast '%s' to %s", value, to_type)  # noqa: TRY400
+        log.error("Unable to cast %r to %s", value, to_type)  # noqa: TRY400
         log.debug("", exc_info=e)
         return None
 
 
 # Sometimes stringy None is inserted by external tools like Ansible
 def int_or_none(value: str) -> int | None:
-    return int(value) if value and value != "None" else None
+    return get_optional(value, int) if value != "None" else None
 
 
 class JournalFile:
@@ -318,8 +303,14 @@ class JournalFile:
         - https://github.com/libyal/dtformats/blob/c4fc2b8102702c64b58f145971821986bf74e6c0/documentation/Systemd%20journal%20file%20format.asciidoc
     """
 
-    def __init__(self, fh: BinaryIO, target: Target):
-        self.fh = fh
+    def __init__(self, fh: Path | BinaryIO, target: Target):
+        if isinstance(fh, Path):
+            self.path = fh
+            self.fh = fh.open("rb", buffering=JOURNAL_BUFFER_SIZE)
+        else:
+            self.path = None
+            self.fh = fh
+
         self.target = target
 
         try:
@@ -330,19 +321,109 @@ class JournalFile:
         if self.header.signature != c_journal.HEADER_SIGNATURE:
             raise ValueError(f"Journal file has invalid magic header: {self.header.signature!r}'")
 
-    def decode_value(self, value: bytes) -> tuple[str, str]:
-        """Decode the given bytes to a key value pair."""
-        value = value.decode(errors="surrogateescape").strip().lstrip("_")
-        key, value = value.split("=", 1)
-        key = key.lower()
-        return key, value
+        # The name is None for an unknown state, use the number instead
+        self.state = (self.header.state.name or str(self.header.state.value)).lower()
+        self.entries = self.header.n_entries
 
-    def __iter__(self) -> Iterator[dict[str, int | str]]:
-        """Iterate over the entry objects to read payloads."""
+        flags = self.header.incompatible_flags
+        self.compact = bool(flags & c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPACT)
+        # The compression algorithms that the objects in the file may use
+        self.compression = [
+            name
+            for flag, name in (
+                (c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPRESSED_XZ, "xz"),
+                (c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPRESSED_LZ4, "lz4"),
+                (c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPRESSED_ZSTD, "zstd"),
+            )
+            if flags & flag
+        ]
+
+        self._offset_type = c_journal.le32_t if self.compact else c_journal.le64_t
+        self._data_type = c_journal.DataObject_Compact if self.compact else c_journal.DataObject
+        self._data_header_size = 72 if self.compact else 64
+
+    def __str__(self) -> str:
+        path = self.path or getattr(self.fh, "name", self.fh)
+        return (
+            f"<JournalFile path={path} state={self.state} entries={self.entries} "
+            f"compression={','.join(self.compression) or None} compact={self.compact}>"
+        )
+
+    def _read(self, size: int) -> bytes:
+        """Read exactly ``size`` bytes at the current position.
+
+        Large sizes are read in chunks, as reading a corrupt size at once can allocate an excessive amount of memory.
+        """
+        if size <= JOURNAL_BUFFER_SIZE:
+            buf = self.fh.read(size)
+        else:
+            chunks = []
+            remaining = size
+            while remaining and (chunk := self.fh.read(min(remaining, JOURNAL_BUFFER_SIZE))):
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            buf = b"".join(chunks)
+
+        if len(buf) != size:
+            raise EOFError(f"Read {len(buf)} bytes, but expected {size}")
+
+        return buf
+
+    def _read_offsets(self, size: int) -> list[int]:
+        """Read an array of offsets of ``size`` bytes at the current position."""
+        count = max(0, size) // len(self._offset_type)
+        return self._offset_type[count](self._read(count * len(self._offset_type)))
+
+    def decode_value(self, data: bytes) -> tuple[str, Any] | None:
+        """Decode the given bytes to the name and value of a record field, or ``None`` if the record doesn't have it."""
+        key, value = data.split(b"=", 1)
+        key = key.decode(errors="surrogateescape").lstrip().lstrip("_").lower()
+
+        # Some fields have a different name in the record, and the plugin sets ts and source itself
+        name = {"boot_id": "kernel_boot_id", "hostname": "journal_hostname", "ts": None, "source": None}.get(key, key)
+
+        if (field := JournalRecord.fields.get(name)) is None:
+            return None
+
+        value = value.decode(errors="surrogateescape").rstrip()
+
+        if field.name == "priority":
+            value = int_or_none(value)
+            value = JournalMessagePriority(value).name.lower() if value is not None else None
+        elif field.typename == "varint":
+            value = int_or_none(value)
+        elif field.typename == "path":
+            value = get_optional(value, self.target.fs.path)
+
+        # Already convert to the type of the record field, so this is done once for values that are used by many entries
+        return field.name, field.type(value) if value is not None else None
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        """Iterate over the entry objects and yield the record fields of every entry."""
         offset = self.header.entry_array_offset
+        seen = set()
+
+        # Journal files deduplicate values, so most items of an entry refer to a small set of shared data objects, e.g.
+        # the hostname or boot ID. Remember the most recent ones, so we don't have to read and decode them again.
+        parse_data_object = lru_cache(maxsize=MAX_CACHED_DATA_OBJECTS)(self._parse_data_object)
+
         while offset != 0:
+            if offset in seen:
+                self.target.log.warning(
+                    "Entry array at offset 0x%X was already read, the journal file is corrupt: %s",
+                    offset,
+                    self,
+                )
+                break
+
+            seen.add(offset)
             self.fh.seek(offset)
-            object_type = self.fh.read(1)[0]
+
+            # Break if the journal file is truncated
+            if not (object_type_byte := self.fh.read(1)):
+                self.target.log.warning("Journal file is truncated at 0x%X", offset)
+                break
+            object_type = object_type_byte[0]
 
             if object_type == c_journal.ObjectType.OBJECT_UNUSED:
                 self.target.log.warning(
@@ -355,71 +436,78 @@ class JournalFile:
             elif object_type != c_journal.ObjectType.OBJECT_ENTRY_ARRAY:
                 raise ValueError(f"Expected OBJECT_ENTRY_ARRAY or OBJECT_UNUSED at offset {offset}")
 
-            if self.header.incompatible_flags & c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPACT:
-                entry_array_object = c_journal.EntryArrayObject_Compact(self.fh)
-            else:
-                entry_array_object = c_journal.EntryArrayObject(self.fh)
+            entry_array_object = c_journal.EntryArrayObject(self.fh)
 
-            for entry_object_offset in entry_array_object.entry_object_offsets:
+            for entry_object_offset in self._read_offsets(entry_array_object.size - 24):
                 if entry_object_offset:
-                    yield from self._parse_entry_object(offset=entry_object_offset)
+                    yield from self._parse_entry_object(entry_object_offset, parse_data_object)
 
             offset = entry_array_object.next_entry_array_offset
 
-    def _parse_entry_object(self, offset: int) -> Iterator[dict]:
+    def _parse_entry_object(
+        self, offset: int, parse_data_object: Callable[[int], tuple[str, Any] | None]
+    ) -> Iterator[dict]:
         self.fh.seek(offset)
 
         try:
-            if self.header.incompatible_flags & c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPACT:
-                entry = c_journal.EntryObject_Compact(self.fh)
-            else:
-                entry = c_journal.EntryObject(self.fh)
+            entry = c_journal.EntryObject(self.fh)
+            event = {"ts": ts.from_unix_us(entry.realtime)}
 
-        except EOFError as e:
-            self.target.log.warning("Unable to read Journal EntryObject at offset %s in: %s", offset, self.fh)
+            if self.compact:
+                object_offsets = self._read_offsets(entry.size - 64)
+            else:
+                # Every offset is followed by a hash, ignore a partial item at the end
+                object_offsets = self._read_offsets((entry.size - 64) // 16 * 16)[::2]
+
+        except (EOFError, OverflowError) as e:
+            # An OverflowError means that the timestamp is out of range
+            self.target.log.warning("Unable to read Journal EntryObject at offset %s in: %s", offset, self)
             self.target.log.debug("", exc_info=e)
             return
 
-        event = {"ts": ts.from_unix_us(entry.realtime)}
-        for item in entry.items:
+        for object_offset in object_offsets:
             try:
-                self.fh.seek(item.object_offset)
-
-                if self.fh.read(1)[0] != c_journal.ObjectType.OBJECT_DATA:
-                    continue
-
-                if self.header.incompatible_flags & c_journal.IncompatibleFlag.HEADER_INCOMPATIBLE_COMPACT:
-                    data_object = c_journal.DataObject_Compact(self.fh)
-                else:
-                    data_object = c_journal.DataObject(self.fh)
-
-                if not data_object.payload:
-                    continue
-
-                data = data_object.payload
-
-                if data_object.flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_XZ:
-                    data = lzma.decompress(data)
-
-                elif data_object.flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_LZ4:
-                    data = lz4.decompress(data[8:])
-
-                elif data_object.flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_ZSTD:
-                    data = zstd.decompress(data)
-
-                key, value = self.decode_value(data)
-                event[key] = value
+                item = parse_data_object(object_offset)
 
             except Exception as e:
                 self.target.log.warning(
                     "Journal DataObject could not be parsed at offset %s in %s",
-                    item.object_offset,
-                    getattr(self.fh, "name", None),
+                    object_offset,
+                    self,
                 )
                 self.target.log.debug("", exc_info=e)
                 continue
 
+            if item:
+                name, value = item
+                event[name] = value
+
         yield event
+
+    def _parse_data_object(self, offset: int) -> tuple[str, Any] | None:
+        """Return the name and value of the DATA object at the given offset, or ``None`` if there is nothing to use."""
+        self.fh.seek(offset)
+
+        if self.fh.read(1)[0] != c_journal.ObjectType.OBJECT_DATA:
+            return None
+
+        data_object = self._data_type(self.fh)
+        if data_object.size <= self._data_header_size:
+            return None
+
+        data = self._read(data_object.size - self._data_header_size)
+
+        if flags := data_object.flags:
+            if flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_XZ:
+                data = lzma.decompress(data)
+
+            elif flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_LZ4:
+                data = lz4.decompress(data[8:])
+
+            elif flags & c_journal.ObjectFlag.OBJECT_COMPRESSED_ZSTD:
+                data = zstd.decompress(data)
+
+        return self.decode_value(data)
 
 
 class JournalPlugin(Plugin):
@@ -447,74 +535,29 @@ class JournalPlugin(Plugin):
             - https://wiki.archlinux.org/title/Systemd/Journal
             - https://github.com/systemd/systemd/blob/9203abf79f1d05fdef9b039e7addf9fc5a27752d/man/systemd.journal-fields.xml
         """
-        path_function = self.target.fs.path
-
         for journal_file in self.journal_files:
             if not journal_file.is_file():
                 self.target.log.warning("Unable to parse journal file as it is not a file: %s", journal_file)
                 continue
 
             try:
-                fh = journal_file.open()
-                journal = JournalFile(fh, self.target)
+                journal = JournalFile(journal_file, self.target)
 
             except Exception as e:
                 self.target.log.warning("Unable to parse journal file structure: %s: %s", journal_file, str(e))
                 self.target.log.debug("", exc_info=e)
                 continue
 
-            for entry in journal:
-                priority = int_or_none(entry.get("priority"))
-                yield JournalRecord(
-                    ts=entry.get("ts"),
-                    message=entry.get("message"),
-                    message_id=entry.get("message_id"),
-                    priority=JournalMessagePriority(priority).name.lower() if priority else None,
-                    code_file=get_optional(entry.get("code_file"), path_function),
-                    code_line=int_or_none(entry.get("code_line")),
-                    code_func=entry.get("code_func"),
-                    errno=int_or_none(entry.get("errno")),
-                    invocation_id=entry.get("invocation_id"),
-                    user_invocation_id=entry.get("user_invocation_id"),
-                    syslog_facility=entry.get("syslog_facility"),
-                    syslog_identifier=entry.get("syslog_identifier"),
-                    syslog_pid=int_or_none(entry.get("syslog_pid")),
-                    syslog_raw=entry.get("syslog_raw"),
-                    documentation=entry.get("documentation"),
-                    tid=int_or_none(entry.get("tid")),
-                    unit=entry.get("unit"),
-                    user_unit=entry.get("user_unit"),
-                    pid=int_or_none(entry.get("pid")),
-                    uid=int_or_none(entry.get("uid")),
-                    gid=int_or_none(entry.get("gid")),
-                    comm=entry.get("comm"),
-                    exe=get_optional(entry.get("exe"), path_function),
-                    cmdline=entry.get("cmdline"),
-                    cap_effective=entry.get("cap_effective"),
-                    audit_session=int_or_none(entry.get("audit_session")),
-                    audit_loginuid=int_or_none(entry.get("audit_loginuid")),
-                    systemd_cgroup=get_optional(entry.get("systemd_cgroup"), path_function),
-                    systemd_slice=entry.get("systemd_slice"),
-                    systemd_unit=entry.get("systemd_unit"),
-                    systemd_user_unit=entry.get("systemd_user_unit"),
-                    systemd_user_slice=entry.get("systemd_user_slice"),
-                    systemd_session=entry.get("systemd_session"),
-                    systemd_owner_uid=entry.get("systemd_owner_uid"),
-                    selinux_context=entry.get("selinux_context"),
-                    kernel_boot_id=entry.get("boot_id"),
-                    machine_id=entry.get("machine_id"),
-                    systemd_invocation_id=entry.get("systemd_invocation_id"),
-                    transport=entry.get("transport"),
-                    stream_id=entry.get("stream_id"),
-                    line_break=entry.get("line_break"),
-                    namespace=entry.get("namespace"),
-                    runtime_scope=entry.get("runtime_scope"),
-                    kernel_device=entry.get("kernel_device"),
-                    kernel_subsystem=entry.get("kernel_subsystem"),
-                    udev_sysname=entry.get("udev_sysname"),
-                    udev_devnode=get_optional(entry.get("udev_devnode"), path_function),
-                    udev_devlink=get_optional(entry.get("udev_devlink"), path_function),
-                    journal_hostname=entry.get("hostname"),
-                    source=journal_file,
-                    _target=self.target,
-                )
+            source = fieldtypes.path(journal_file)
+
+            try:
+                for entry in journal:
+                    yield JournalRecord(
+                        **entry,
+                        source=source,
+                        _target=self.target,
+                    )
+
+            except Exception as e:
+                self.target.log.warning("Unable to read remaining entries of journal file: %s: %s", journal_file, e)
+                self.target.log.debug("", exc_info=e)
