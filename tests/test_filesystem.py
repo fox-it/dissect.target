@@ -1406,3 +1406,21 @@ def test_filesystem_clobber_behavior(tmp_path: Path) -> None:
 
     fs.map_file_fh("folder/file", BytesIO(b"duplicate file"), clobber=True)
     assert fs.path("folder/file").read_text() == "duplicate file"
+
+
+def test_root_filesystem_top_with_virtual_entries() -> None:
+    """Virtual entries must not hide entries from a filesystem mounted at the root.
+
+    Regression test for https://github.com/fox-it/dissect.target/issues/1673.
+    """
+    rfs = RootFilesystem(Mock())
+
+    vfs = VirtualFilesystem()
+    vfs.makedirs("/path/to/some/other/file")
+
+    rfs.mount("/", vfs)
+    rfs.root.makedirs("/path/to/some/file")
+
+    assert "other" in rfs.listdir("/path/to/some")
+    assert "file" in rfs.listdir("/path/to/some")
+    assert rfs.get("/path/to/some/other").is_dir()
