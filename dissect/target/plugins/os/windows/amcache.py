@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
-from dissect.util.ts import wintimestamp
+from dissect.util.ts import from_unix, wintimestamp
 
 from dissect.target.exceptions import RegistryKeyNotFoundError, UnsupportedPluginError
 from dissect.target.helpers import regutil
@@ -49,8 +49,8 @@ AMCACHE_PROGRAM_KEYS = {
     "d": "FilePaths",
     "f": "ProductCode",
     "10": "PackageCode",
-    "11": "MisPackageCode",
-    "12": "MisPackageCode2",
+    "11": "MsiPackageCode",
+    "12": "MsiPackageCode2",
     "Files": "Files",
 }
 
@@ -276,10 +276,11 @@ class AmcachePluginOldMixin:
 
         for entry in self.read_key_subkeys(key):
             entry_data = self._replace_indices_with_fields(AMCACHE_PROGRAM_KEYS, entry)
+            install_date = parse_unix_timestamp(entry_data.get("InstallDate"))
 
             yield ProgramsAppcompatRecord(
                 mtime_regf=entry.timestamp,
-                install_date=parse_win_timestamp(entry_data.get("InstallDate")),
+                install_date=install_date,
                 name=entry_data.get("Name"),
                 version=entry_data.get("Version"),
                 publisher=entry_data.get("Publisher"),
@@ -297,7 +298,7 @@ class AmcachePluginOldMixin:
                 for file_path_entry in entry_data["FilePaths"]:
                     yield ProgramsAppcompatRecord(
                         mtime_regf=entry.timestamp,
-                        install_date=parse_win_timestamp(entry_data.get("InstallDate")),
+                        install_date=install_date,
                         name=entry_data.get("Name"),
                         version=entry_data.get("Version"),
                         publisher=entry_data.get("Publisher"),
@@ -316,7 +317,7 @@ class AmcachePluginOldMixin:
                 for file_entry in entry_data["Files"]:
                     yield ProgramsAppcompatRecord(
                         mtime_regf=entry.timestamp,
-                        install_date=parse_win_timestamp(entry_data.get("InstallDate")),
+                        install_date=install_date,
                         name=entry_data.get("Name"),
                         version=entry_data.get("Version"),
                         publisher=entry_data.get("Publisher"),
@@ -720,4 +721,15 @@ def parse_win_datetime(value: str) -> datetime | None:
 def parse_win_timestamp(value: str) -> datetime | None:
     if value:
         return wintimestamp(value)
+    return None
+
+
+def parse_unix_timestamp(value: int | None) -> datetime | None:
+    """Parse ``Root\\Programs`` value ``a`` (InstallDate) as a Unix timestamp.
+
+    Plaso decodes the same value with ``dfdatetime.posix_time.PosixTime``. FILETIME
+    values under ``Root\\File`` stay on :func:`parse_win_timestamp`.
+    """
+    if value:
+        return from_unix(value)
     return None
