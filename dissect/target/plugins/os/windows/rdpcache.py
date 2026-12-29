@@ -191,7 +191,7 @@ def tile_to_bitmap(tile: BitmapTile) -> bytes:
         bV4GammaGreen=0,
         bV4GammaBlue=0,
     )
-    return file_header_new.dumps() + info_header_new.dumps() + tile.colors
+    return bytes(file_header_new) + bytes(info_header_new) + tile.colors
 
 
 def wrap_square_colors_in_border(colors: bytes, side_length: int, border_pixel: bytes, border_thickness: int) -> bytes:

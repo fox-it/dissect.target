@@ -33,7 +33,7 @@ struct file_header {
     uleb128     updateNumber;                   // increases on every settings update when fileType=9,
                                                 // doesn't seem to change on fileType 0 or 1
     uleb128     fileType;                       // 0 if unsaved, 1 if saved, 9 if contains settings?
-}
+};
 
 struct tab_header_saved {
     uleb128     filePathLength;
@@ -173,11 +173,11 @@ class WindowsNotepadTab:
                 # No options specified
                 self.options = b""
             elif options_version == 1:
-                self.options = c_windowstab.options_v1(fh).dumps()
+                self.options = bytes(c_windowstab.options_v1(fh))
             elif options_version == 2:
-                self.options = c_windowstab.options_v2(fh).dumps()
+                self.options = bytes(c_windowstab.options_v2(fh))
             elif options_version == 3:
-                self.options = c_windowstab.options_v3(fh).dumps()
+                self.options = bytes(c_windowstab.options_v3(fh))
             else:
                 # Raise an error, since we don't know how many bytes future optionVersions will occupy.
                 # Now knowing how many bytes to parse can mess up the alignment and structs.
@@ -191,10 +191,10 @@ class WindowsNotepadTab:
 
                 # Calculate CRC32 of the header and check if it matches
                 actual_header_crc32 = _calc_crc32(
-                    self.file_header.dumps()[3:]
-                    + self.tab_header.dumps()
+                    bytes(self.file_header)[3:]
+                    + bytes(self.tab_header)
                     + self.options
-                    + tab_header_crc32_stub.dumps()[:-4]
+                    + bytes(tab_header_crc32_stub)[:-4]
                 )
                 if tab_header_crc32_stub.crc32 != actual_header_crc32:
                     logging.warning(
@@ -214,7 +214,7 @@ class WindowsNotepadTab:
 
                 # The header (minus the magic) plus all data is included in the checksum
                 actual_crc32 = _calc_crc32(
-                    self.file_header.dumps()[3:] + self.tab_header.dumps() + self.options + self.data_entry.dumps()[:-4]
+                    bytes(self.file_header)[3:] + bytes(self.tab_header) + self.options + bytes(self.data_entry)[:-4]
                 )
 
                 if self.data_entry.crc32 != actual_crc32:
@@ -256,7 +256,7 @@ class WindowsNotepadTab:
                     # Either the nAdded is nonzero, or the nDeleted
                     if data_entry.nAdded > 0:
                         # Check the CRC32 checksum for this block
-                        actual_crc32 = _calc_crc32(data_entry.dumps()[:-4])
+                        actual_crc32 = _calc_crc32(bytes(data_entry)[:-4])
                         if data_entry.crc32 != actual_crc32:
                             logging.warning(
                                 "CRC32 mismatch in multi-block file: %s (expected=%s, actual=%s)",
