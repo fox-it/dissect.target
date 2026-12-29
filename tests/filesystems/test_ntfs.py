@@ -105,7 +105,7 @@ def test_stat_information(cluster_size: int, size: int, resident: bool, expected
             b"\x00\x00\x00\x00\x92h8\x00\x00\x00\x00"
         )
     )
-    map[0x80] = [Attribute.from_fh(io.BytesIO(attribute_record.dumps()))]
+    map[0x80] = [Attribute.from_fh(io.BytesIO(bytes(attribute_record)))]
 
     mock_fs = Mock(sep="\\")
     with patch.object(entry, "attributes", map):
