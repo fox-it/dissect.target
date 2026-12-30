@@ -31,6 +31,7 @@ CommandHistoryRecord = create_extended_descriptor([UserRecordDescriptorExtension
 
 RE_EXTENDED_BASH = re.compile(r"^#(?P<ts>\d{10})$")
 RE_EXTENDED_ZSH = re.compile(r"^: (?P<ts>\d{10}):\d+;(?P<command>.*)$")
+RE_ZSH_META = re.compile(rb"\x83(.)", re.DOTALL)
 RE_FISH = re.compile(r"- cmd: (?P<command>.+?)\s+when: (?P<ts>\d+)")
 
 
@@ -150,12 +151,15 @@ class CommandHistoryPlugin(Plugin):
             : 1673860722:0;sudo apt install sl
             : :;
 
+        Zsh writes some bytes of non-ASCII characters in an encoded ("metafied") form.
+
         References:
             - https://sourceforge.net/p/zsh/code/ci/master/tree/Src/hist.c
+            - https://sourceforge.net/p/zsh/code/ci/master/tree/Src/utils.c
         """
         i = 0
-        for line in file.open("rt", errors="replace"):
-            line = line.strip()
+        for raw_line in file.open("rb"):
+            line = decode_zsh_line(raw_line).strip()
 
             if not line or line == ": :;":
                 continue
@@ -215,3 +219,15 @@ class CommandHistoryPlugin(Plugin):
                 _target=self.target,
                 _user=user,
             )
+
+
+def decode_zsh_line(line: bytes) -> str:
+    """Decode a line of a zsh history file.
+
+    Zsh "metafies" the null byte and the bytes ``0x83`` to ``0xa2``: it writes ``0x83`` followed by the byte XOR 32.
+    The result is never valid UTF-8, so a line that is valid UTF-8 was written by something else and is kept as it is.
+    """
+    try:
+        return line.decode()
+    except UnicodeDecodeError:
+        return RE_ZSH_META.sub(lambda match: bytes([match[1][0] ^ 32]), line).decode(errors="replace")

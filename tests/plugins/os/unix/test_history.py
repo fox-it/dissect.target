@@ -127,6 +127,29 @@ def test_commandhistory_zsh_history(target_unix_users: Target, fs_unix: VirtualF
     assert results[1].source.as_posix() == "/root/.zsh_history"
 
 
+def test_commandhistory_zsh_history_metafied(target_unix_users: Target, fs_unix: VirtualFilesystem) -> None:
+    """Test if we decode the bytes that zsh encodes in its history file."""
+    commandhistory_data = (
+        # Written by zsh 5.9
+        b": 1673860722:0;cat \xeb\xb9\x83\xa4\xeb\xb0\x80\xeb\xb2\x83\xa8\xed\x83\xb8\xb8.txt\n"
+        b"ls /home/Jos\xc3\xa9/\xe3\x83\xa3\x83\xb5\xe3\x82\xa9\xe3\x83\xa3\xab\xe3\x83\xa3\x80\n"
+        # Not written by zsh
+        + "ls フォルダ\n".encode()
+        + b"echo \xff\n"
+    )
+    fs_unix.map_file_fh("/root/.zsh_history", BytesIO(commandhistory_data))
+    target_unix_users.add_plugin(CommandHistoryPlugin)
+
+    results = list(target_unix_users.commandhistory())
+    assert [result.command for result in results] == [
+        "cat 비밀번호.txt",
+        "ls /home/José/フォルダ",
+        "ls フォルダ",
+        "echo \ufffd",
+    ]
+    assert results[0].ts == from_unix(1673860722)
+
+
 def test_commandhistory_fish_history(target_unix_users: Target, fs_unix: VirtualFilesystem) -> None:
     commandhistory_data = """
     - cmd: ls
