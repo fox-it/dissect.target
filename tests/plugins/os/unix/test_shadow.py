@@ -117,3 +117,43 @@ def test_unix_shadow_invalid_shent(
     assert results[-1].warning_period == 7
     assert results[-1].inactivity_period is None
     assert results[-1].expiration_date == datetime(2308, 1, 6, tzinfo=timezone.utc)
+
+
+def test_unix_shadow_large_day_values(
+    caplog: pytest.LogCaptureFixture, target_unix_users: Target, fs_unix: VirtualFilesystem
+) -> None:
+    """Test if day values that don't fit in a datetime don't stop the plugin."""
+    shadow = """
+    max_age:$6$salt$hash1:18963:0:9999999:7:::
+    all:$6$salt$hash2:9999999999:9999999999:9999999999:7::9999999999:
+    regular:$6$salt$hash3:18963:0:99999:7:::
+    """
+    fs_unix.map_file_fh("/etc/shadow", BytesIO(dedent(shadow).encode()))
+
+    results = list(target_unix_users.passwords())
+    assert [r.name for r in results] == ["max_age", "all", "regular"]
+
+    assert results[0].last_change == datetime(2021, 12, 2, tzinfo=timezone.utc)
+    assert results[0].max_age is None
+    assert "Ignoring shadow date that is out of range: 10018962 days since epoch" in caplog.text
+
+    assert results[1].last_change is None
+    assert results[1].min_age is None
+    assert results[1].max_age is None
+    assert results[1].expiration_date is None
+
+    assert results[2].max_age == datetime(2295, 9, 16, tzinfo=timezone.utc)
+
+
+def test_unix_shadow_bcrypt(target_unix_users: Target, fs_unix: VirtualFilesystem) -> None:
+    """Test if the cost, salt and hash of a bcrypt entry are separated."""
+    salt = "abcdefghijklmnopqrstuu"
+    hash = "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+    fs_unix.map_file_fh("/etc/shadow", BytesIO(f"user:$2b$12${salt}{hash}:18963:0:99999:7:::".encode()))
+
+    results = list(target_unix_users.passwords())
+    assert len(results) == 1
+    assert results[0].algorithm == "bcrypt"
+    assert results[0].crypt_param == "12"
+    assert results[0].salt == salt
+    assert results[0].hash == hash

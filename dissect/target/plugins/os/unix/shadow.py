@@ -39,6 +39,17 @@ class ShadowPlugin(Plugin):
         if not self.target.fs.path("/etc/shadow").exists():
             raise UnsupportedPluginError("No shadow file found")
 
+    def _to_datetime(self, days: int) -> datetime | None:
+        """Convert days since the epoch to a datetime, or ``None`` if they don't fit in one.
+
+        Such large values are used for passwords that never expire.
+        """
+        try:
+            return epoch_days_to_datetime(days)
+        except OverflowError:
+            self.target.log.warning("Ignoring shadow date that is out of range: %d days since epoch", days)
+            return None
+
     @export(record=UnixShadowRecord)
     def passwords(self) -> Iterator[UnixShadowRecord]:
         """Yield shadow records from /etc/shadow files.
@@ -111,12 +122,12 @@ class ShadowPlugin(Plugin):
                         crypt_param=crypt.get("param"),
                         salt=crypt.get("salt"),
                         hash=crypt.get("hash"),
-                        last_change=epoch_days_to_datetime(last_change) if last_change else None,
-                        min_age=epoch_days_to_datetime(last_change + min_age) if last_change and min_age else None,
-                        max_age=epoch_days_to_datetime(last_change + max_age) if last_change and max_age else None,
+                        last_change=self._to_datetime(last_change) if last_change else None,
+                        min_age=self._to_datetime(last_change + min_age) if last_change and min_age else None,
+                        max_age=self._to_datetime(last_change + max_age) if last_change and max_age else None,
                         warning_period=shent.get(5) if shent.get(5) else None,
                         inactivity_period=shent.get(6) if shent.get(6) else None,
-                        expiration_date=epoch_days_to_datetime(expiration_date) if expiration_date else None,
+                        expiration_date=self._to_datetime(expiration_date) if expiration_date else None,
                         unused_field=shent.get(8),
                         _target=self.target,
                     )
@@ -151,6 +162,15 @@ def extract_crypt_details(shent: dict) -> dict:
             "param": c_parts[2],
             "salt": c_parts[3],
             "hash": c_parts[4],
+        }
+
+    # bcrypt is structured as: $id$cost$salthash, with a salt of 22 characters
+    elif len(c_parts) == 4 and c_parts[1].startswith("2"):
+        crypt = {
+            "algo": "$" + c_parts[1] + "$",
+            "param": c_parts[2],
+            "salt": c_parts[3][:22],
+            "hash": c_parts[3][22:],
         }
 
     # others are usually structured as: $id$salt$hash
