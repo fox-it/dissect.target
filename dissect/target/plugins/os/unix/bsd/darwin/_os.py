@@ -10,6 +10,7 @@ from dissect.target.plugins.os.unix.bsd._os import BsdPlugin
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+    from typing import BinaryIO
 
     from dissect.target.filesystem import Filesystem
     from dissect.target.target import Target
@@ -33,6 +34,29 @@ struct fat_arch {
 """
 
 c_fat = cstruct(fat_def, endian=">")
+
+# Reference: https://github.com/opensource-apple/cctools/blob/master/include/mach-o/loader.h
+macho_def = """
+#define LC_UUID     0x1b
+
+struct mach_header_64 {
+    uint32      magic;
+    uint32      cputype;
+    uint32      cpusubtype;
+    uint32      filetype;
+    uint32      ncmds;
+    uint32      sizeofcmds;
+    uint32      flags;
+    uint32      reserved;
+};
+
+struct load_command {
+    uint32      cmd;
+    uint32      cmdsize;
+};
+"""
+
+c_macho = cstruct(macho_def)
 
 
 class DarwinPlugin(BsdPlugin):
@@ -62,8 +86,8 @@ def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int
     We could use Macho-O magic headers (``feedface``, ``feedfacf``, ``cafebabe``), but the Mach-O CPU type
     also contains bitness.
 
-    Universal binaries contain a Mach-O file for each supported architecture. Those are only used if all of them have
-    the same CPU type (e.g. ``arm64e`` and ``arm64e.x1``), as we can not tell which one the machine uses otherwise.
+    Universal binaries contain a Mach-O file for each supported architecture. If those have different CPU types, we use
+    the one that the machine has run according to its unified log.
 
     Args:
         paths: List of strings or ``Path`` objects.
@@ -92,10 +116,30 @@ def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int
                     # big endian regardless of the endianness of the file, ``MACHINE_MAP_DARWIN`` contains both.
                     return header.nfat_arch
 
-                cpu_types = {arch.cputype for arch in c_fat.fat_arch[header.nfat_arch](fh)}
+                archs = c_fat.fat_arch[header.nfat_arch](fh)
+                cpu_types = {arch.cputype for arch in archs}
+                if len(cpu_types) > 1:
+                    cpu_types = {arch.cputype for arch in archs if _in_unified_log(path, fh, arch.offset)}
+
                 if len(cpu_types) == 1:
                     return cpu_types.pop()
         except Exception:
             pass
 
     return None
+
+
+def _in_unified_log(path: Path, fh: BinaryIO, offset: int) -> bool:
+    """Return whether the machine has run the Mach-O file at the given offset, according to its unified log.
+
+    The unified log keeps the strings of each binary that logged a message in a file named after the binary's UUID.
+    """
+    fh.seek(offset)
+    for _ in range(c_macho.mach_header_64(fh).ncmds):
+        command = c_macho.load_command(fh)
+        data = fh.read(command.cmdsize - len(c_macho.load_command))
+        if command.cmd == c_macho.LC_UUID:
+            uuid = data.hex().upper()
+            return path.joinpath("/private/var/db/uuidtext", uuid[:2], uuid[2:]).exists()
+
+    return False

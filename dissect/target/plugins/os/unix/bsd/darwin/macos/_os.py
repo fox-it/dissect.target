@@ -119,16 +119,18 @@ class MacOSPlugin(DarwinPlugin):
     def architecture(self) -> str | None:
         if machine := macho_cpu_type(
             paths=[
-                # Binaries built for a single architecture
+                # System binaries, universal on macOS 11 to 26. Keep ``launchd`` and ``xpcproxy`` first, because Intel
+                # apps can start the others with Rosetta 2. On macOS 11, ``launchd`` is not in the unified log.
                 "/sbin/launchd",
+                "/usr/libexec/xpcproxy",
                 "/bin/launchctl",
                 "/sbin/mount",
                 "/sbin/umount",
                 "/sbin/fsck",
-                "/usr/libexec/xpcproxy",
                 "/usr/libexec/logd",
                 "/usr/bin/ssh",
                 "/usr/bin/hdiutil",
+                # Files that only one kind of Mac has, in case there is no unified log
                 "/Library/Apple/usr/libexec/oah/libRosettaRuntime",
                 "/private/var/db/KernelExtensionManagement/KernelCollections/BootKernelCollection.kc",
                 "/Library/KernelCollections/AuxiliaryKernelExtensions.kc",  # see kmutil(8)

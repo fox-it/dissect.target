@@ -76,7 +76,7 @@ def test_macos_os_aarch64(target_macos_aarch64: Target) -> None:
     [
         # Contains arm64e and arm64e.x1, which have the same CPU type
         pytest.param("aarch64/launchd", "aarch64-apple-macos", id="single-cpu-type"),
-        # These contain x86_64 and arm64e, so they do not tell us the architecture of the machine
+        # These contain x86_64 and arm64e, so they do not tell us the architecture without a unified log
         pytest.param("intel64/launchservicesd", None, id="multiple-cpu-types-intel64"),
         pytest.param("aarch64/launchd-26.6.2", None, id="multiple-cpu-types-aarch64"),
     ],
@@ -94,6 +94,31 @@ def test_macos_architecture_universal(file: str, expected: str | None, target_ba
     fs.makedirs("Applications")
     fs.makedirs("Library")
     fs.map_file("/sbin/launchd", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{file}"))
+    target_bare.filesystems.add(fs)
+    target_bare.apply()
+
+    assert target_bare.architecture == expected
+
+
+@pytest.mark.parametrize(
+    ("file", "uuidtext", "expected"),
+    [
+        pytest.param("intel64/iconservicesd", "intel64/uuidtext", "x86_64-apple-macos", id="intel64"),
+        pytest.param("aarch64/xpcproxy-12.6", "aarch64/uuidtext", "aarch64-apple-macos", id="aarch64"),
+        pytest.param("aarch64/xpcproxy-12.6", "intel64/uuidtext", None, id="not-in-log"),
+    ],
+)
+def test_macos_architecture_unified_log(file: str, uuidtext: str, expected: str | None, target_bare: Target) -> None:
+    """Test if we use the unified log to determine which architecture of a universal binary the machine has run.
+
+    Test files originate from the image in ``test_macos_os_intel64`` and a macOS 12.6 virtual machine without Rosetta 2.
+    The binaries are cut off after the last Mach-O header.
+    """
+    fs = VirtualFilesystem()
+    fs.makedirs("Applications")
+    fs.makedirs("Library")
+    fs.map_file("/sbin/launchd", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{file}"))
+    fs.map_dir("/private/var/db/uuidtext", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{uuidtext}"))
     target_bare.filesystems.add(fs)
     target_bare.apply()
 
