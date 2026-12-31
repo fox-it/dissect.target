@@ -130,6 +130,7 @@ class MacOSPlugin(DarwinPlugin):
                 "/usr/bin/ssh",
                 "/usr/bin/hdiutil",
                 "/Library/Apple/usr/libexec/oah/libRosettaRuntime",
+                "/private/var/db/KernelExtensionManagement/KernelCollections/BootKernelCollection.kc",
                 "/Library/KernelCollections/AuxiliaryKernelExtensions.kc",  # see kmutil(8)
             ],
             fs=self.target.fs,

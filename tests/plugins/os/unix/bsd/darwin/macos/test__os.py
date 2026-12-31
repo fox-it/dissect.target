@@ -76,15 +76,19 @@ def test_macos_os_aarch64(target_macos_aarch64: Target) -> None:
     [
         # Contains arm64e and arm64e.x1, which have the same CPU type
         pytest.param("aarch64/launchd", "aarch64-apple-macos", id="single-cpu-type"),
-        # Contains x86_64 and arm64e, so this does not tell us the architecture of the machine
-        pytest.param("intel64/launchservicesd", None, id="multiple-cpu-types"),
+        # These contain x86_64 and arm64e, so they do not tell us the architecture of the machine
+        pytest.param("intel64/launchservicesd", None, id="multiple-cpu-types-intel64"),
+        pytest.param("aarch64/launchd-26.6.2", None, id="multiple-cpu-types-aarch64"),
     ],
 )
 def test_macos_architecture_universal(file: str, expected: str | None, target_bare: Target) -> None:
     """Test if we determine the architecture from universal binaries correctly.
 
-    Test files are the first 512 bytes of ``launchd`` from a macOS 27.3.1 virtual machine, and of ``launchservicesd``
-    from the image in ``test_macos_os_intel64``. The latter takes the place of ``launchd``, which is not in that image.
+    Test files are the first 512 bytes of:
+
+    - ``aarch64/launchd`` from a macOS 27.3.1 virtual machine
+    - ``aarch64/launchd-26.6.2`` from a macOS 26.6.2 virtual machine
+    - ``intel64/launchservicesd`` from the image in ``test_macos_os_intel64``, which does not have ``launchd``
     """
     fs = VirtualFilesystem()
     fs.makedirs("Applications")
@@ -94,6 +98,25 @@ def test_macos_architecture_universal(file: str, expected: str | None, target_ba
     target_bare.apply()
 
     assert target_bare.architecture == expected
+
+
+def test_macos_architecture_kernel_collection(target_bare: Target) -> None:
+    """Test if we determine the architecture from the kernel collection if the system binaries are inconclusive.
+
+    Test files are the first 512 bytes of the files from a macOS 26.6.2 virtual machine without Rosetta 2.
+    """
+    fs = VirtualFilesystem()
+    fs.makedirs("Applications")
+    fs.makedirs("Library")
+    fs.map_file("/sbin/launchd", absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/launchd-26.6.2"))
+    fs.map_file(
+        "/private/var/db/KernelExtensionManagement/KernelCollections/BootKernelCollection.kc",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/BootKernelCollection-26.6.2.kc"),
+    )
+    target_bare.filesystems.add(fs)
+    target_bare.apply()
+
+    assert target_bare.architecture == "aarch64-apple-macos"
 
 
 def test_apfs_mounts(target_bare: Target) -> None:
