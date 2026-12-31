@@ -10,10 +10,10 @@ if TYPE_CHECKING:
     from dissect.target.target import Target
 
 
-def test_unix_bsd_darwin_macos_user(target_macos_users: Target) -> None:
-    target_macos_users.add_plugin(UserPlugin)
+def test_unix_bsd_darwin_macos_user(target_macos_intel64: Target) -> None:
+    target_macos_intel64.add_plugin(UserPlugin)
 
-    results = sorted(target_macos_users.account_policy(), key=lambda r: r.source)
+    results = sorted(target_macos_intel64.account_policy(), key=lambda r: r.source)
     assert len(results) == 2
 
     assert results[0].creation_time == datetime("2022-09-19T15:15:34.564508Z")

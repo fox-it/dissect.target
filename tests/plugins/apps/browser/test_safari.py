@@ -14,13 +14,13 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def target_safari_mac(target_macos_users: Target, fs_macos: VirtualFilesystem) -> Target:
-    fs_macos.map_dir(
+def target_safari_mac(target_macos_intel64: Target, fs_macos_intel64: VirtualFilesystem) -> Target:
+    fs_macos_intel64.map_dir(
         "/Users/dissect/Library/Safari/",
         absolute_path("_data/plugins/apps/browser/safari/generic/"),
     )
-    target_macos_users.add_plugin(SafariPlugin)
-    return target_macos_users
+    target_macos_intel64.add_plugin(SafariPlugin)
+    return target_macos_intel64
 
 
 def test_safari_history(target_safari_mac: Target) -> None:

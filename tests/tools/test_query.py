@@ -35,7 +35,7 @@ def test_list(capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch) ->
         "target_win_users",
         "target_unix_users",
         "target_linux_users",
-        "target_macos_users",
+        "target_macos_intel64",
     ],
 )
 def test_list_target(
