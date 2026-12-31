@@ -30,8 +30,8 @@ if TYPE_CHECKING:
             id="linux",
         ),
         pytest.param(
-            "target_macos_users",
-            "fs_macos",
+            "target_macos_intel64",
+            "fs_macos_intel64",
             "/Users/dissect/Library/Application Support/VMware Fusion/vmInventory",
             id="macos",
         ),

@@ -10,19 +10,19 @@ if TYPE_CHECKING:
     from dissect.target.target import Target
 
 
-def test_parallels_child_detection(target_macos_users: Target, fs_macos: VirtualFilesystem) -> None:
+def test_parallels_child_detection(target_macos_intel64: Target, fs_macos_intel64: VirtualFilesystem) -> None:
     """Test if we correctly find Parallels child VMs on MacOS targets."""
     config = absolute_path("_data/plugins/child/parallels/config.pvs")
-    fs_macos.map_file("Users/dissect/Parallels/Windows 11.pvm/config.pvs", config)
-    fs_macos.map_file("Users/dissect/Documents/Parallels/Windows 10.pvm/config.pvs", config)
-    fs_macos.map_file("Users/Shared/Parallels/Windows 7.pvm/config.pvs", config)
-    fs_macos.map_file(
+    fs_macos_intel64.map_file("Users/dissect/Parallels/Windows 11.pvm/config.pvs", config)
+    fs_macos_intel64.map_file("Users/dissect/Documents/Parallels/Windows 10.pvm/config.pvs", config)
+    fs_macos_intel64.map_file("Users/Shared/Parallels/Windows 7.pvm/config.pvs", config)
+    fs_macos_intel64.map_file(
         "Users/dissect/Library/Group Containers/svn.com.parallels.desktop.appstore/Shared/Parallels/My VM.pvm/config.pvs",  # noqa: E501
         config,
     )
 
-    target_macos_users.add_plugin(ParallelsChildTargetPlugin)
-    children = [child for _, child in target_macos_users.list_children()]
+    target_macos_intel64.add_plugin(ParallelsChildTargetPlugin)
+    children = [child for _, child in target_macos_intel64.list_children()]
 
     assert len(children) == 4
 

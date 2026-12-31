@@ -277,10 +277,50 @@ def fs_linux_proc_sockets(fs_linux_proc: VirtualFilesystem) -> VirtualFilesystem
 
 
 @pytest.fixture
-def fs_macos() -> VirtualFilesystem:
+def fs_macos_intel64() -> VirtualFilesystem:
     fs = VirtualFilesystem()
     fs.makedirs("Applications")
     fs.makedirs("Library")
+    fs.makedirs("/Users/Shared")
+    fs.makedirs("/Users/dissect")
+    fs.makedirs("/Users/alexmaurie")
+    fs.map_file(
+        "/System/Library/CoreServices/SystemVersion.plist",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/intel64/SystemVersion.plist"),
+    )
+    fs.map_file(
+        "/Library/Preferences/SystemConfiguration/preferences.plist",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/intel64/preferences.plist"),
+    )
+    fs.map_file(
+        "/Library/KernelCollections/AuxiliaryKernelExtensions.kc",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/intel64/AuxiliaryKernelExtensions.kc"),
+    )
+    fs.map_file(
+        "/private/var/db/dhcpclient/leases/en0.plist",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/intel64/en0.plist"),
+    )
+    fs.map_dir(
+        "/private/var/db/dslocal/nodes/Default/users",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/intel64/users"),
+    )
+    return fs
+
+
+@pytest.fixture
+def fs_macos_aarch64() -> VirtualFilesystem:
+    fs = VirtualFilesystem()
+    fs.makedirs("Applications")
+    fs.makedirs("Library")
+    fs.map_file(
+        "/System/Library/CoreServices/SystemVersion.plist",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/SystemVersion.plist"),
+    )
+    fs.map_file(
+        "/Library/Preferences/SystemConfiguration/preferences.plist",
+        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/preferences.plist"),
+    )
+    fs.map_file("/sbin/launchd", absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/launchd"))
     return fs
 
 
@@ -411,17 +451,13 @@ def target_suse(tmp_path: pathlib.Path, fs_suse: Filesystem) -> Target:
 
 
 @pytest.fixture
-def target_macos(tmp_path: pathlib.Path, fs_macos: VirtualFilesystem) -> Target:
-    mock_target = make_os_target(tmp_path, MacOSPlugin, root_fs=fs_macos)
-    fs_macos.map_file(
-        "/System/Library/CoreServices/SystemVersion.plist",
-        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/SystemVersion.plist"),
-    )
-    fs_macos.map_file(
-        "/Library/Preferences/SystemConfiguration/preferences.plist",
-        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/preferences.plist"),
-    )
-    return mock_target
+def target_macos_intel64(tmp_path: pathlib.Path, fs_macos_intel64: VirtualFilesystem) -> Target:
+    return make_os_target(tmp_path, MacOSPlugin, root_fs=fs_macos_intel64)
+
+
+@pytest.fixture
+def target_macos_aarch64(tmp_path: pathlib.Path, fs_macos_aarch64: VirtualFilesystem) -> Target:
+    return make_os_target(tmp_path, MacOSPlugin, root_fs=fs_macos_aarch64)
 
 
 @pytest.fixture
@@ -571,25 +607,6 @@ def target_linux_users(target_linux: Target, fs_linux: VirtualFilesystem) -> Tar
     """
     fs_linux.map_file_fh("/etc/passwd", BytesIO(textwrap.dedent(passwd).encode()))
     return target_linux
-
-
-@pytest.fixture
-def target_macos_users(target_macos: Target, fs_macos: VirtualFilesystem) -> Target:
-    fs_macos.makedirs("/Users/Shared")
-    fs_macos.makedirs("/Users/dissect")
-    fs_macos.makedirs("/Users/alexmaurie")
-    fs_macos.map_dir(
-        "/private/var/db/dslocal/nodes/Default/users",
-        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/users"),
-    )
-    fs_macos.map_file(
-        "/System/Library/Kernels/kernel", absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/kernel")
-    )
-    fs_macos.map_file(
-        "/private/var/db/dhcpclient/leases/en0.plist",
-        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/en0.plist"),
-    )
-    return target_macos
 
 
 @pytest.fixture

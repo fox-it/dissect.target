@@ -119,14 +119,18 @@ class MacOSPlugin(DarwinPlugin):
     def architecture(self) -> str | None:
         if machine := macho_cpu_type(
             paths=[
-                "/bin/bash",
-                "/bin/sh",
-                "/bin/cp",
-                "/bin/ls",
-                "/bin/ps",
-                # Some tool acquisitions might not include ``/bin``, so we use a version-agnostic mach-o file
-                # accessible by regular users.
-                "/System/Library/Kernels/kernel",
+                # Binaries built for a single architecture
+                "/sbin/launchd",
+                "/bin/launchctl",
+                "/sbin/mount",
+                "/sbin/umount",
+                "/sbin/fsck",
+                "/usr/libexec/xpcproxy",
+                "/usr/libexec/logd",
+                "/usr/bin/ssh",
+                "/usr/bin/hdiutil",
+                "/Library/Apple/usr/libexec/oah/libRosettaRuntime",
+                "/Library/KernelCollections/AuxiliaryKernelExtensions.kc",  # see kmutil(8)
             ],
             fs=self.target.fs,
         ):
