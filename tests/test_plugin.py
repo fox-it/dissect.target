@@ -114,7 +114,12 @@ def test_filter_file(tmp_path: Path) -> None:
     test_file = tmp_path / "non_existent_file"
     assert list(_find_py_files(test_file)) == []
 
+    # An explicitly given __init__.py is yielded, it is loaded as its package.
     test_file = tmp_path / "__init__.py"
+    test_file.touch()
+    assert list(_find_py_files(test_file)) == [test_file]
+
+    test_file = tmp_path / "notes.txt"
     test_file.touch()
     assert list(_find_py_files(test_file)) == []
 
@@ -124,6 +129,7 @@ def test_filter_file(tmp_path: Path) -> None:
     [
         ("__init__.py", True),
         ("__pycache__/help.pyc", True),
+        ("__pycache__/cached.py", True),
         ("hello/test.py", False),
     ],
 )
@@ -185,6 +191,92 @@ def test_plugin_registration(tmp_path: Path) -> None:
 
         mock_register.assert_called_once()
         assert mock_register.call_args[0][0].__name__ == "TestPlugin"
+
+
+def test_load_single_file_with_sibling_import(tmp_path: Path) -> None:
+    (tmp_path / "ext_helper.py").write_text("VALUE = 'helper'\n")
+    (tmp_path / "ext_sibling_plugin.py").write_text(
+        "import sys\n\nimport ext_helper\n\nVALUE = ext_helper.VALUE\nIN_MODULES = __name__ in sys.modules\n"
+    )
+
+    load_modules_from_paths([tmp_path / "ext_sibling_plugin.py"])
+
+    assert sys.modules["ext_sibling_plugin"].VALUE == "helper"
+    assert sys.modules["ext_sibling_plugin"].IN_MODULES is True
+
+
+@pytest.mark.parametrize("mode", ["file", "package", "parent"])
+def test_load_plugin_package_modes(tmp_path: Path, mode: str) -> None:
+    package_name = f"extpkg_{mode}"
+    package_path = tmp_path / package_name
+    package_path.mkdir()
+    (package_path / "__init__.py").write_text("")
+    (package_path / "helper.py").write_text("VALUE = 'helper'\n")
+    (package_path / "plugin.py").write_text("from .helper import VALUE\n")
+
+    path = {"file": package_path / "plugin.py", "package": package_path, "parent": tmp_path}[mode]
+    load_modules_from_paths([path])
+
+    # The same qualified module name is used no matter how the plugin was pointed at,
+    # and the relative import works in all cases.
+    assert sys.modules[f"{package_name}.plugin"].VALUE == "helper"
+    assert sys.modules[f"{package_name}.plugin"].__package__ == package_name
+
+
+@pytest.mark.parametrize("mode", ["init_file", "package_directory"])
+def test_load_package_init(tmp_path: Path, mode: str) -> None:
+    package_name = f"extinit_{mode}"
+    package_path = tmp_path / package_name
+    package_path.mkdir()
+    (package_path / "helper.py").write_text("VALUE = 'helper'\n")
+    (package_path / "__init__.py").write_text("from .helper import VALUE\n")
+
+    path = package_path / "__init__.py" if mode == "init_file" else package_path
+    load_modules_from_paths([path])
+
+    assert sys.modules[package_name].VALUE == "helper"
+
+
+def test_load_module_failure_restores_previous_module(tmp_path: Path) -> None:
+    (tmp_path / "ext_broken.py").write_text("raise RuntimeError('broken')\n")
+    sentinel = object()
+    sys.modules["ext_broken"] = sentinel  # type: ignore[assignment]
+
+    load_modules_from_paths([tmp_path / "ext_broken.py"])
+
+    assert sys.modules["ext_broken"] is sentinel
+    del sys.modules["ext_broken"]
+
+    load_modules_from_paths([tmp_path / "ext_broken.py"])
+
+    assert "ext_broken" not in sys.modules
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_load_same_file_via_directory_and_file_once(tmp_path: Path, file_first: bool) -> None:
+    code = """
+        from dissect.target.plugin import Plugin, export
+
+
+        class OncePlugin(Plugin):
+            __register__ = False
+
+            def check_compatible(self) -> None:
+                return None
+
+            @export(output="default")
+            def hello_world(self):
+                yield "hello"
+    """
+    plugin_file = tmp_path / "ext_once_plugin.py"
+    plugin_file.write_text(textwrap.dedent(code))
+
+    paths = [plugin_file, tmp_path] if file_first else [tmp_path, plugin_file]
+    with patch("dissect.target.plugin.register") as mock_register:
+        load_modules_from_paths(paths)
+
+        mock_register.assert_called_once()
+        assert mock_register.call_args[0][0].__name__ == "OncePlugin"
 
 
 @patch("dissect.target.plugin.PLUGINS", new_callable=PluginRegistry)
