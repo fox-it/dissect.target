@@ -72,76 +72,62 @@ def test_macos_os_aarch64(target_macos_aarch64: Target) -> None:
 
 
 @pytest.mark.parametrize(
-    ("file", "expected"),
+    ("files", "expected"),
     [
         # Contains arm64e and arm64e.x1, which have the same CPU type
-        pytest.param("aarch64/launchd", "aarch64-apple-macos", id="single-cpu-type"),
-        # These contain x86_64 and arm64e, so they do not tell us the architecture without a unified log
-        pytest.param("intel64/launchservicesd", None, id="multiple-cpu-types-intel64"),
-        pytest.param("aarch64/launchd-26.6.2", None, id="multiple-cpu-types-aarch64"),
+        pytest.param({"/sbin/launchd": "aarch64/launchd"}, "aarch64-apple-macos", id="single-cpu-type"),
+        # The others contain x86_64 and arm64e
+        pytest.param(
+            {"/sbin/launchd": "intel64/iconservicesd", "/private/var/db/uuidtext": "intel64/uuidtext"},
+            "x86_64-apple-macos",
+            id="unified-log-intel64",
+        ),
+        pytest.param(
+            {"/usr/libexec/xpcproxy": "aarch64/xpcproxy-12.6", "/private/var/db/uuidtext": "aarch64/uuidtext"},
+            "aarch64-apple-macos",
+            id="unified-log-aarch64",
+        ),
+        pytest.param(
+            {"/usr/libexec/xpcproxy": "aarch64/xpcproxy-12.6", "/private/var/db/uuidtext": "intel64/uuidtext"},
+            None,
+            id="not-in-unified-log",
+        ),
+        pytest.param(
+            {
+                "/usr/libexec/xpcproxy": "aarch64/xpcproxy-12.6",
+                "/private/var/db/KernelExtensionManagement/KernelCollections/BootKernelCollection.kc": "aarch64/BootKernelCollection-26.6.2.kc",  # noqa: E501
+            },
+            "aarch64-apple-macos",
+            id="kernel-collection",
+        ),
     ],
 )
-def test_macos_architecture_universal(file: str, expected: str | None, target_bare: Target) -> None:
-    """Test if we determine the architecture from universal binaries correctly.
+def test_macos_architecture(files: dict[str, str], expected: str | None, target_bare: Target) -> None:
+    """Test if we determine the architecture from universal binaries, the unified log and the kernel collection.
 
-    Test files are the first 512 bytes of:
+    Test files originate from:
 
-    - ``aarch64/launchd`` from a macOS 27.3.1 virtual machine
-    - ``aarch64/launchd-26.6.2`` from a macOS 26.6.2 virtual machine
-    - ``intel64/launchservicesd`` from the image in ``test_macos_os_intel64``, which does not have ``launchd``
+    - ``aarch64/launchd``: macOS 27.3.1 virtual machine, first 512 bytes
+    - ``aarch64/xpcproxy-12.6``: macOS 12.6 virtual machine, cut off after the last Mach-O header
+    - ``aarch64/uuidtext``: the same macOS 12.6 virtual machine
+    - ``aarch64/BootKernelCollection-26.6.2.kc``: macOS 26.6.2 virtual machine, first 512 bytes
+    - ``intel64/iconservicesd``: the image in ``test_macos_os_intel64``, cut off after the last Mach-O header. This
+      image does not have ``launchd``
+    - ``intel64/uuidtext``: the image in ``test_macos_os_intel64``
     """
     fs = VirtualFilesystem()
     fs.makedirs("Applications")
     fs.makedirs("Library")
-    fs.map_file("/sbin/launchd", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{file}"))
+    for path, file in files.items():
+        source = absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{file}")
+        if source.is_dir():
+            fs.map_dir(path, source)
+        else:
+            fs.map_file(path, source)
     target_bare.filesystems.add(fs)
     target_bare.apply()
 
     assert target_bare.architecture == expected
-
-
-@pytest.mark.parametrize(
-    ("file", "uuidtext", "expected"),
-    [
-        pytest.param("intel64/iconservicesd", "intel64/uuidtext", "x86_64-apple-macos", id="intel64"),
-        pytest.param("aarch64/xpcproxy-12.6", "aarch64/uuidtext", "aarch64-apple-macos", id="aarch64"),
-        pytest.param("aarch64/xpcproxy-12.6", "intel64/uuidtext", None, id="not-in-log"),
-    ],
-)
-def test_macos_architecture_unified_log(file: str, uuidtext: str, expected: str | None, target_bare: Target) -> None:
-    """Test if we use the unified log to determine which architecture of a universal binary the machine has run.
-
-    Test files originate from the image in ``test_macos_os_intel64`` and a macOS 12.6 virtual machine without Rosetta 2.
-    The binaries are cut off after the last Mach-O header.
-    """
-    fs = VirtualFilesystem()
-    fs.makedirs("Applications")
-    fs.makedirs("Library")
-    fs.map_file("/sbin/launchd", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{file}"))
-    fs.map_dir("/private/var/db/uuidtext", absolute_path(f"_data/plugins/os/unix/bsd/darwin/macos/_os/{uuidtext}"))
-    target_bare.filesystems.add(fs)
-    target_bare.apply()
-
-    assert target_bare.architecture == expected
-
-
-def test_macos_architecture_kernel_collection(target_bare: Target) -> None:
-    """Test if we determine the architecture from the kernel collection if the system binaries are inconclusive.
-
-    Test files are the first 512 bytes of the files from a macOS 26.6.2 virtual machine without Rosetta 2.
-    """
-    fs = VirtualFilesystem()
-    fs.makedirs("Applications")
-    fs.makedirs("Library")
-    fs.map_file("/sbin/launchd", absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/launchd-26.6.2"))
-    fs.map_file(
-        "/private/var/db/KernelExtensionManagement/KernelCollections/BootKernelCollection.kc",
-        absolute_path("_data/plugins/os/unix/bsd/darwin/macos/_os/aarch64/BootKernelCollection-26.6.2.kc"),
-    )
-    target_bare.filesystems.add(fs)
-    target_bare.apply()
-
-    assert target_bare.architecture == "aarch64-apple-macos"
 
 
 def test_apfs_mounts(target_bare: Target) -> None:

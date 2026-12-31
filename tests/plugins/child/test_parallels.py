@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 def test_parallels_child_detection(target_macos_intel64: Target, fs_macos_intel64: VirtualFilesystem) -> None:
-    """Test if we correctly find Parallels child VMs on MacOS targets."""
+    """Test if we correctly find Parallels child VMs on macOS targets."""
     config = absolute_path("_data/plugins/child/parallels/config.pvs")
     fs_macos_intel64.map_file("Users/dissect/Parallels/Windows 11.pvm/config.pvs", config)
     fs_macos_intel64.map_file("Users/dissect/Documents/Parallels/Windows 10.pvm/config.pvs", config)

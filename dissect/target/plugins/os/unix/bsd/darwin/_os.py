@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from dissect.cstruct import cstruct
 
+from dissect.target.helpers.logging import get_logger
 from dissect.target.plugin import internal
 from dissect.target.plugins.os.unix.bsd._os import BsdPlugin
 
@@ -15,7 +16,9 @@ if TYPE_CHECKING:
     from dissect.target.filesystem import Filesystem
     from dissect.target.target import Target
 
-# Reference: https://github.com/opensource-apple/cctools/blob/master/include/mach-o/fat.h
+log = get_logger(__name__)
+
+# Reference: https://github.com/opensource-apple/cctools/blob/fdb4825f303fd5c0751be524babd32958181b3ed/include/mach-o/fat.h
 fat_def = """
 #define FAT_MAGIC   0xcafebabe
 
@@ -35,7 +38,7 @@ struct fat_arch {
 
 c_fat = cstruct(fat_def, endian=">")
 
-# Reference: https://github.com/opensource-apple/cctools/blob/master/include/mach-o/loader.h
+# Reference: https://github.com/opensource-apple/cctools/blob/fdb4825f303fd5c0751be524babd32958181b3ed/include/mach-o/loader.h
 macho_def = """
 #define LC_UUID     0x1b
 
@@ -83,8 +86,8 @@ class DarwinPlugin(BsdPlugin):
 def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int | None:
     """Extract the Mach-O CPU type of a target by reading the Mach-O header of the supplied binar(y|ies).
 
-    We could use Macho-O magic headers (``feedface``, ``feedfacf``, ``cafebabe``), but the Mach-O CPU type
-    also contains bitness.
+    We use the CPU type instead of the magic (``feedface``, ``feedfacf``), because it contains both the architecture and
+    the bitness.
 
     Universal binaries contain a Mach-O file for each supported architecture. If those have different CPU types, we use
     the one that the machine has run according to its unified log.
@@ -112,9 +115,8 @@ def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int
             with path.open("rb") as fh:
                 header = c_fat.fat_header(fh)
                 if header.magic != c_fat.FAT_MAGIC:
-                    # Not a universal binary, so the second field is the CPU type of the Mach-O header. This is read as
-                    # big endian regardless of the endianness of the file, ``MACHINE_MAP_DARWIN`` contains both.
-                    return header.nfat_arch
+                    fh.seek(0)
+                    return c_macho.mach_header_64(fh).cputype
 
                 archs = c_fat.fat_arch[header.nfat_arch](fh)
                 cpu_types = {arch.cputype for arch in archs}
@@ -123,8 +125,9 @@ def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int
 
                 if len(cpu_types) == 1:
                     return cpu_types.pop()
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("Unable to read Mach-O header of %s", path)
+            log.debug("", exc_info=e)
 
     return None
 
@@ -132,7 +135,17 @@ def macho_cpu_type(paths: list[str | Path], fs: Filesystem | None = None) -> int
 def _in_unified_log(path: Path, fh: BinaryIO, offset: int) -> bool:
     """Return whether the machine has run the Mach-O file at the given offset, according to its unified log.
 
-    The unified log keeps the strings of each binary that logged a message in a file named after the binary's UUID.
+    The unified log stores the strings of each binary that logged a message in a separate file, for example
+    ``/private/var/db/uuidtext/70/1B599305893300AAA0F800476348A4``. The last two parts of that path are the UUID of the
+    binary, which is stored in the ``LC_UUID`` load command of its Mach-O file.
+
+    These files only contain the strings and the path of the binary, not its architecture. However, each architecture in
+    a universal binary has its own UUID, so the UUID tells us which of them the machine has run.
+
+    If there is no file, the machine can still have run the binary, as not every binary logs messages.
+
+    References:
+        - https://github.com/libyal/dtformats/blob/308ce8c38df2eb95a71b6e832b3f9803f0c4b169/documentation/Apple%20Unified%20Logging%20and%20Activity%20Tracing%20formats.asciidoc
     """
     fh.seek(offset)
     for _ in range(c_macho.mach_header_64(fh).ncmds):
