@@ -8,6 +8,7 @@ from __future__ import annotations
 import fnmatch
 import functools
 import importlib
+import importlib.machinery
 import importlib.util
 import os
 import sys
@@ -1023,12 +1024,13 @@ def generate() -> dict[str, Any]:
 def _find_py_files(path: Path) -> Iterator[Path]:
     """Walk all the files and directories in ``path`` and return all files ending in ``.py``.
 
-    Do not walk or yield paths containing the following names:
+    When ``path`` is a directory, do not walk or yield paths containing the following names:
 
     - __pycache__
     - __init__
 
-    Furthermore, it logs an error if ``path`` does not exist.
+    An explicitly given file is yielded as-is, including an ``__init__.py`` file, as long as it is a
+    Python file. Furthermore, it logs an error if ``path`` does not exist or is not a Python file.
 
     Args:
         path: The path to a directory or file to walk and filter.
@@ -1037,10 +1039,16 @@ def _find_py_files(path: Path) -> Iterator[Path]:
         log.error("Path %s does not exist", path)
         return
 
-    it = [path] if path.is_file() else path.glob("**/*.py")
+    if path.is_file():
+        if path.suffix != ".py":
+            log.error("Path %s is not a Python file", path)
+            return
 
-    for entry in it:
-        if not entry.is_file() or entry.name == "__init__.py":
+        yield path
+        return
+
+    for entry in sorted(path.glob("**/*.py")):
+        if "__pycache__" in entry.relative_to(path).parts or entry.name == "__init__.py":
             continue
 
         yield entry
@@ -1057,50 +1065,161 @@ def load_module_from_name(module_path: str) -> None:
         _save_plugin_import_failure(module_path)
 
 
+def _ensure_parent_packages(module_name: str, base_path: Path) -> None:
+    """Make sure the parent packages of ``module_name`` exist in ``sys.modules``.
+
+    Parent packages with an ``__init__.py`` below ``base_path`` are loaded from that file, other parent
+    packages are created as namespace packages. Without this, relative imports in external plugins fail
+    because their parent package was never imported.
+    """
+    parts = module_name.split(".")[:-1]
+
+    for index in range(1, len(parts) + 1):
+        name = ".".join(parts[:index])
+        if name in sys.modules:
+            continue
+
+        package_path = base_path.joinpath(*parts[:index])
+        init_file = package_path / "__init__.py"
+
+        if init_file.is_file():
+            load_module_from_file(init_file, base_path)
+        else:
+            spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
+            spec.submodule_search_locations = [str(package_path)]
+            sys.modules[name] = importlib.util.module_from_spec(spec)
+
+        if index > 1 and (parent := sys.modules.get(".".join(parts[: index - 1]))) is not None:
+            setattr(parent, parts[index - 1], sys.modules[name])
+
+
 def load_module_from_file(path: Path, base_path: Path) -> None:
     """Loads a module from a file indicated by ``path`` relative to ``base_path``.
 
-    The module is added to ``sys.modules`` so it can be found everywhere.
+    The module is added to ``sys.modules`` before it is executed, like a regular import, so it can be
+    found everywhere. If executing the module fails, any previous module with the same name is restored.
+
+    An ``__init__.py`` file is loaded as the package it belongs to. For modules that are not part of a
+    package, the directory containing the file is added to ``sys.path`` so sibling modules can be
+    imported by name.
 
     Args:
         path: The file to load as module.
         base_path: The base directory of the module.
     """
+    path = path.absolute()
+    base_path = base_path.absolute()
+
     try:
         relative_path = path.relative_to(base_path)
-        module_tuple = (*relative_path.parent.parts, relative_path.stem)
-        spec = importlib.util.spec_from_file_location(".".join(module_tuple), path)
+        is_package = path.name == "__init__.py"
+        module_tuple = relative_path.parent.parts if is_package else (*relative_path.parent.parts, relative_path.stem)
+
+        if not module_tuple:
+            raise ValueError(f"Unable to determine module name for {path} relative to {base_path}")  # noqa: TRY301
+
+        module_name = ".".join(module_tuple)
+        _ensure_parent_packages(module_name, base_path)
+
+        if not (path.parent / "__init__.py").is_file() and str(path.parent) not in sys.path:
+            sys.path.append(str(path.parent))
+
+        spec = importlib.util.spec_from_file_location(
+            module_name,
+            path,
+            submodule_search_locations=[str(path.parent)] if is_package else None,
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Unable to create import spec for {path}")  # noqa: TRY301
+
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules[module.__name__] = module
+        previous_module = sys.modules.get(module_name)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            if previous_module is None:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = previous_module
+            raise
+
+        if len(module_tuple) > 1 and (parent := sys.modules.get(".".join(module_tuple[:-1]))) is not None:
+            setattr(parent, module_tuple[-1], module)
     except Exception as e:
         log.error("Unable to import %s", path)  # noqa: TRY400
         log.debug("Error while trying to import module %s", path, exc_info=e)
         _save_plugin_import_failure(str(path))
 
 
+def _base_path_for(path: Path) -> Path:
+    """Return the base path to determine module names for an external plugin ``path`` from.
+
+    For a file inside a package, or a directory that is a package itself, this is the directory above
+    the top-level package, so the plugin gets the same qualified module name regardless of whether the
+    file, the package directory or its parent directory was given. For other files it is the directory
+    containing the file, and for other directories it is the directory itself.
+    """
+    path = path.absolute()
+
+    if path.is_dir():
+        return path.parent if (path / "__init__.py").is_file() else path
+
+    base_path = path.parent
+    while (base_path / "__init__.py").is_file():
+        base_path = base_path.parent
+
+    return base_path
+
+
 def load_modules_from_paths(paths: list[Path]) -> None:
-    """Iterate over the ``paths`` and load all ``.py`` files."""
+    """Iterate over the ``paths`` and load all ``.py`` files.
+
+    Each path can be a single ``.py`` file or a directory containing ``.py`` files. Files that are
+    reachable through more than one of the given paths are only loaded once.
+    """
+    seen: set[Path] = set()
+    # Files that were already imported as a dependency of another plugin during this call,
+    # so we do not execute them again when the walk reaches them.
+    imported_files: set[Path] = set()
+    known_module_ids = {id(module) for module in sys.modules.values()}
+
     for path in paths:
-        for file in _find_py_files(path):
-            base_path = path.parent if file == path else path
+        base_path = _base_path_for(path)
+        files = list(_find_py_files(path))
+        if path.is_dir() and (init_file := path / "__init__.py").is_file():
+            # A directory that is a package itself: load its __init__.py as the package,
+            # _find_py_files skips it while walking a directory.
+            files.insert(0, init_file)
+
+        for file in files:
+            resolved_file = file.resolve()
+            if resolved_file in seen or resolved_file in imported_files:
+                continue
+            seen.add(resolved_file)
             load_module_from_file(file, base_path)
+
+            for module in list(sys.modules.values()):
+                if id(module) not in known_module_ids:
+                    known_module_ids.add(id(module))
+                    if module_file := getattr(module, "__file__", None):
+                        imported_files.add(Path(module_file).resolve())
 
 
 def get_external_module_paths(path_list: list[Path]) -> list[Path]:
-    """Return a list of external plugin directories."""
+    """Return a list of external plugin files and directories."""
     output_list = environment_variable_paths() + path_list
 
-    return list(set(output_list))
+    return list(dict.fromkeys(output_list))
 
 
 def environment_variable_paths() -> list[Path]:
-    """Return additional plugin directories specified by the ``DISSECT_PLUGINS`` environment variable."""
+    """Return additional plugin paths specified by the ``DISSECT_PLUGINS`` environment variable."""
     env_var = os.environ.get("DISSECT_PLUGINS")
 
-    plugin_dirs = env_var.split(":") if env_var else []
+    plugin_paths = env_var.split(":") if env_var else []
 
-    return [Path(directory) for directory in plugin_dirs]
+    return [Path(path) for path in plugin_paths]
 
 
 def _save_plugin_import_failure(module: str) -> None:
