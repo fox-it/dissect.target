@@ -1406,3 +1406,47 @@ def test_filesystem_clobber_behavior(tmp_path: Path) -> None:
 
     fs.map_file_fh("folder/file", BytesIO(b"duplicate file"), clobber=True)
     assert fs.path("folder/file").read_text() == "duplicate file"
+
+
+def test_root_filesystem_top_with_virtual_entries() -> None:
+    """Virtual entries must not hide entries from a filesystem mounted at the root.
+
+    Regression test for https://github.com/fox-it/dissect.target/issues/1673.
+    """
+    rfs = RootFilesystem(Mock())
+
+    vfs = VirtualFilesystem()
+    vfs.makedirs("/path/to/some/other/file")
+
+    rfs.mount("/", vfs)
+    rfs.root.makedirs("/path/to/some/file")
+
+    assert "other" in rfs.listdir("/path/to/some")
+    assert "file" in rfs.listdir("/path/to/some")
+    assert rfs.get("/path/to/some/other").is_dir()
+
+
+@pytest.mark.parametrize("virtual_first", [True, False])
+def test_root_filesystem_top_shared_file_read(virtual_first: bool) -> None:
+    """A file present in both the virtual layer and the mounted filesystem resolves to the virtual copy.
+
+    Regression test for https://github.com/fox-it/dissect.target/issues/1673.
+    """
+    rfs = RootFilesystem(Mock())
+
+    mounted = VirtualFilesystem()
+    mounted.map_file_fh("/logs/shared.txt", BytesIO(b"mounted copy"))
+    mounted.map_file_fh("/logs/mounted.txt", BytesIO(b"mounted only"))
+
+    def add_virtual_files() -> None:
+        rfs.root.map_file_fh("/logs/shared.txt", BytesIO(b"virtual copy"))
+        rfs.root.map_file_fh("/logs/virtual.txt", BytesIO(b"virtual only"))
+
+    if virtual_first:
+        add_virtual_files()
+    rfs.mount("/", mounted)
+    if not virtual_first:
+        add_virtual_files()
+
+    assert sorted(rfs.listdir("/logs")) == ["mounted.txt", "shared.txt", "virtual.txt"]
+    assert rfs.get("/logs/shared.txt").open().read() == b"virtual copy"

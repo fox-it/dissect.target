@@ -1060,8 +1060,21 @@ class VirtualDirectory(FilesystemEntry):
 
         # self.top used to be a reference to a filesystem. This is now a reference to
         # any filesystem entry, usually the root of a filesystem.
-        if self.top:
-            for entry in self.top.scandir():
+        # A virtual directory created below a mount point does not carry ``top``
+        # itself, so also consult the nearest ancestor mount (issue #1673).
+        top = self.top
+        inherited = False
+        if top is None and isinstance(self.fs, VirtualFilesystem):
+            top = self.fs._backing_entry(self)
+            inherited = top is not None
+        if top:
+            try:
+                top_entries = top.scandir()
+            except NotADirectoryError:
+                if not inherited:
+                    raise
+                top_entries = ()
+            for entry in top_entries:
                 if entry.name in yielded or (not self.fs.case_sensitive and entry.name.lower() in yielded):
                     continue
                 yield entry
@@ -1295,15 +1308,44 @@ class VirtualFilesystem(Filesystem):
             else:
                 if part in entry:
                     entry = entry[part]
-                elif entry.top:
-                    try:
-                        return entry.top.get(fsutil.join(*parts[i:], sep=self.sep))
-                    except FilesystemError as e:
-                        raise FileNotFoundError(full_path) from e
                 else:
+                    top = self._backing_entry(entry)
+                    if top is not None:
+                        try:
+                            return top.get(fsutil.join(*parts[i:], sep=self.sep))
+                        except FilesystemError as e:
+                            raise FileNotFoundError(full_path) from e
                     raise FileNotFoundError(full_path)
 
         return entry
+
+    def _backing_entry(self, entry: FilesystemEntry) -> FilesystemEntry | None:
+        """Return the mounted entry that backs ``entry``, including ancestor mounts.
+
+        A ``VirtualDirectory`` only stores ``top`` on the mount point itself.
+        Virtual subdirectories created afterwards still need to see entries that
+        exist in the mounted filesystem at the same path.
+        """
+        if not isinstance(entry, VirtualDirectory):
+            return None
+        if entry.top is not None:
+            return entry.top
+
+        parts: list[str] = []
+        current: FilesystemEntry | None = entry
+        while current is not None:
+            parent = getattr(current, "up", None)
+            if parent is None or parent is current:
+                return None
+            parts.append(current.name)
+            current = parent
+            if isinstance(current, VirtualDirectory) and current.top is not None:
+                rel = fsutil.join(*reversed(parts), sep=self.sep)
+                try:
+                    return current.top.get(rel)
+                except FilesystemError:
+                    return None
+        return None
 
     def makedirs(self, path: str) -> VirtualDirectory:
         """Create virtual directories into the VFS from the given path."""
