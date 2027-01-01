@@ -1424,3 +1424,29 @@ def test_root_filesystem_top_with_virtual_entries() -> None:
     assert "other" in rfs.listdir("/path/to/some")
     assert "file" in rfs.listdir("/path/to/some")
     assert rfs.get("/path/to/some/other").is_dir()
+
+
+@pytest.mark.parametrize("virtual_first", [True, False])
+def test_root_filesystem_top_shared_file_read(virtual_first: bool) -> None:
+    """A file present in both the virtual layer and the mounted filesystem resolves to the virtual copy.
+
+    Regression test for https://github.com/fox-it/dissect.target/issues/1673.
+    """
+    rfs = RootFilesystem(Mock())
+
+    mounted = VirtualFilesystem()
+    mounted.map_file_fh("/logs/shared.txt", BytesIO(b"mounted copy"))
+    mounted.map_file_fh("/logs/mounted.txt", BytesIO(b"mounted only"))
+
+    def add_virtual_files() -> None:
+        rfs.root.map_file_fh("/logs/shared.txt", BytesIO(b"virtual copy"))
+        rfs.root.map_file_fh("/logs/virtual.txt", BytesIO(b"virtual only"))
+
+    if virtual_first:
+        add_virtual_files()
+    rfs.mount("/", mounted)
+    if not virtual_first:
+        add_virtual_files()
+
+    assert sorted(rfs.listdir("/logs")) == ["mounted.txt", "shared.txt", "virtual.txt"]
+    assert rfs.get("/logs/shared.txt").open().read() == b"virtual copy"
