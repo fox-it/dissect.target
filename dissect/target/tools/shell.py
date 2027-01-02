@@ -855,7 +855,8 @@ class TargetCli(TargetCmd):
 
             # Add a trailing slash to directories, to allow for easier traversal of the filesystem
             suggestion = f"{entry.name}/" if entry.is_dir() else entry.name
-            suggestions.append(suggestion)
+            # Keep the completed path a single argument when parsed by arg_str_to_arg_list.
+            suggestions.append(suggestion.replace(" ", r"\ "))
         return suggestions
 
     def resolve_path(self, path: str) -> fsutil.TargetPath:
