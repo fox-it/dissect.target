@@ -25,6 +25,7 @@ from dissect.target.tools.shell import (
     ExtendedCmd,
     TargetCli,
     TargetHubCli,
+    arg_str_to_arg_list,
     build_pipe,
     build_pipe_stdout,
     run_cli,
@@ -241,6 +242,19 @@ def test_run_cli_postmortem() -> None:
         run_cli(cli)
 
     mock_debugger.post_mortem.assert_called_once()
+
+
+def test_targetcli_autocomplete_spaces(target_bare: Target, tmp_path: Path) -> None:
+    (tmp_path / "System Volume Information").mkdir()
+    (tmp_path / "System Log.txt").touch()
+    target_bare.fs.map_dir("/", tmp_path)
+    cli = TargetCli(target_bare)
+
+    suggestions = cli.completedefault("Sys", "ls Sys", 3, 6)
+    assert sorted(arg_str_to_arg_list(item) for item in suggestions) == [
+        ["System Log.txt"],
+        ["System Volume Information/"],
+    ]
 
 
 def test_targetcli_autocomplete(target_bare: Target, tmp_path: Path) -> None:
